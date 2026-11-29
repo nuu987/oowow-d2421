@@ -1,0 +1,11 @@
+#=Nebula Capsule II (D2421) OOWOW
++ Write image to eMMC (Local) | CHK_ONLINE= image_write2emmc --splash
++ Dump image from eMMC        | image_dump2sd --splash --tty
++ Network                     | umenu network
++ System                      | umenu system
++ Advanced                    | umenu advanced
++ Get fun                     | umenu fun
++ Reboot & PowerOff           | system_shutdown
++ Rescue shell                | rshell
++ Help                        | menu_help default
+# END

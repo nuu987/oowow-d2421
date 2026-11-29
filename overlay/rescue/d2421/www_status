@@ -1,0 +1,39 @@
+#!/bin/sh
+# Nebula Capsule II (D2421/DM8261) Web UI Status Page
+P=${SCRIPT_FILENAME%/*}
+. $P/_html.inc
+
+MODEL=$(cat /sys/firmware/devicetree/base/model 2>/dev/null)
+[ -n "$MODEL" ] || MODEL="Nebula Capsule II (D2421/DM8261)"
+TITLE="System Status - $BOARD"
+
+CONTENT="
+<br><code><pre># DEVICE
+MODEL  : $MODEL
+BOARD  : $BOARD ($(board_idn 2>/dev/null))
+RAM    : $(memtotal g 2>/dev/null)
+CPUS   : $(cpunums 2>/dev/null)
+EMMC   : $(mmc_size 2>/dev/null)
+CPU_ID : $(serial_id 2>/dev/null)
+LOGGING: $(d2421_log_ctl status 2>/dev/null) (at dumps/Logs/)
+
+# HOST
+LAN_URL: <a href='http://$HOST.local/'>http://$HOST.local/</a>
+DATE   : $(date)
+UPTIME :$(uptime)
+NAME   : $HOST
+
+$(PASS_HIDE=Y net_status)
+
+# DISKS
+$(disk_info /dev/mmcblk? /dev/sd? 2>/dev/null)
+
+# EMMC PARTITIONS
+$(d2421_emmc_parts 2>/dev/null)
+
+# USB
+$(usb_check 2>/dev/null)
+</pre></code>
+"
+
+. $P/tpl/default.tpl

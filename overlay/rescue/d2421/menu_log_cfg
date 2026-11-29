@@ -1,0 +1,8 @@
+#=Log Write Frequency
++ Back | exit 1
++ 60s | d2421_log_ctl set 60 ; exit 1
++ 30s | d2421_log_ctl set 30 ; exit 1
++ 10s | d2421_log_ctl set 10 ; exit 1
++ 5s | d2421_log_ctl set 5 ; exit 1
++ Realtime | d2421_log_ctl set realtime ; exit 1
+# END

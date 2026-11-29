@@ -1,0 +1,73 @@
+#!/bin/sh
+# Print internal eMMC partitions: standard MBR/GPT via sfdisk, or Amlogic MPT @ 0x02400000
+# 100% read-only (never writes to eMMC).
+
+MMC=$(mmc_disk 2>/dev/null)
+[ -b "$MMC" ] || MMC=$(mmcdisk mmc 2>/dev/null)
+if [ ! -b "$MMC" ]; then
+    echo "Error: internal eMMC block device not found."
+    exit 1
+fi
+
+SF=$(sfdisk --dump "$MMC" 2>/dev/null)
+if [ -n "$SF" ]; then
+    printf '%s\n' "$SF"
+    exit 0
+fi
+
+DEV=${MMC##*/}
+SECTORS=$(cat "/sys/class/block/$DEV/size" 2>/dev/null)
+[ -n "$SECTORS" ] || SECTORS=0
+BYTES=$((SECTORS * 512))
+GIB_100=$((BYTES * 100 / 1073741824))
+GIB_INT=$((GIB_100 / 100))
+GIB_FRAC=$(printf '%02d' $((GIB_100 % 100)))
+
+MPT=/tmp/d2421_mpt.bin
+dd if="$MMC" of="$MPT" bs=4096 skip=9216 count=1 2>/dev/null
+if [ ! -s "$MPT" ]; then
+    echo "Error: failed to read offset 0x02400000 from $MMC"
+    exit 1
+fi
+
+hexdump -v -n 1536 -e '1/1 "%u\n"' "$MPT" | awk -v mmc="$MMC" -v bytes="$BYTES" -v gib="${GIB_INT}.${GIB_FRAC}" '
+{ b[NR - 1] = $1 + 0 }
+END {
+    if (b[0] != 77 || b[1] != 80 || b[2] != 84) {
+        print "Device: " mmc " (" gib " GiB / " bytes " bytes)"
+        print "No MBR/GPT partition table and no Amlogic MPT signature at 0x02400000."
+        exit 0
+    }
+    ver = ""
+    for (k = 4; k < 16; k++) {
+        if (b[k] == 0) break
+        ver = ver sprintf("%c", b[k])
+    }
+    cnt = b[16] + b[17]*256 + b[18]*65536 + b[19]*16777216
+    if (cnt > 32) cnt = 32
+    printf "Device: %s (%s GiB / %.0f bytes)\n", mmc, gib, bytes
+    printf "Table : Amlogic MPT %s (%d partitions @ 0x02400000)\n\n", ver, cnt
+    printf "%2s %-15s %12s %12s %10s %6s\n", "#", "Name", "Offset", "Size", "Size(MB)", "Flags"
+    print "------------------------------------------------------------------"
+    for (i = 0; i < cnt; i++) {
+        base = 24 + i * 40
+        nm = ""
+        for (k = 0; k < 16; k++) {
+            c = b[base + k]
+            if (c == 0) break
+            nm = nm sprintf("%c", c)
+        }
+        sz_b0 = b[base+16] + b[base+17]*256
+        sz_b1 = b[base+18] + b[base+19]*256
+        sz_hi = b[base+20] + b[base+21]*256 + b[base+22]*65536 + b[base+23]*16777216
+        of_b0 = b[base+24] + b[base+25]*256
+        of_b1 = b[base+26] + b[base+27]*256
+        of_hi = b[base+28] + b[base+29]*256 + b[base+30]*65536 + b[base+31]*16777216
+        fl    = b[base+32] + b[base+33]*256
+        sz_val = sz_hi * 4294967296.0 + sz_b1 * 65536.0 + sz_b0
+        sz_mb  = sz_val / 1048576.0
+        printf "%02d %-15s 0x%02x%04x%04x 0x%02x%04x%04x %9.2fM 0x%04x\n", i + 1, nm, of_hi, of_b1, of_b0, sz_hi, sz_b1, sz_b0, sz_mb, fl
+    }
+}
+'
+rm -f "$MPT"

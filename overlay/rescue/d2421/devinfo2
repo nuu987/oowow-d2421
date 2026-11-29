@@ -1,0 +1,29 @@
+#!/bin/sh
+# D2421 Device Information
+. /opt/lang.lib
+
+S=/sys/devices/soc0
+MODEL=$(cat /sys/firmware/devicetree/base/model 2>/dev/null)
+[ -n "$MODEL" ] || MODEL="Nebula Capsule II (D2421/DM8261)"
+BOARD=$(board_name)
+HOST=$(hostname)
+
+echo "  Model: $MODEL"
+echo "  Board: $BOARD  ($(board_idn 2>/dev/null))"
+if [ -d "$S" ]; then
+    echo "    SoC: $(cat $S/soc_id 2>/dev/null)  rev: $(cat $S/revision 2>/dev/null)  fam: $(cat $S/family 2>/dev/null)"
+fi
+echo "  CPUid: $(serial_id 2>/dev/null)"
+echo "   Host: $HOST  ($HOST.local)"
+echo ""
+echo "# Hardware: $(cpunums 2>/dev/null)x CPU | RAM: $(memtotal g 2>/dev/null) | eMMC: $(mmc_size 2>/dev/null)"
+echo "# Display : 1280x720 -> VPU scaled 1224x688 (+28,+16)"
+echo "# IR Ctrl : meson-ir NEC (d2421_nec)"
+echo "# Logging : $(d2421_log_ctl status 2>/dev/null) (at dumps/Logs/)"
+echo ""
+WIFI_MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null)
+WIFI_IP=$(ipaddr wlan0 2>/dev/null)
+AP_IP=$(ipaddr wlan1 2>/dev/null)
+echo "# Wi-Fi   : MAC=$WIFI_MAC  IP=${WIFI_IP:-none}"
+echo "# HotSpot : $(DETAILED=Y hotspot state 2>/dev/null)  IP=${AP_IP:-none}"
+echo "# Firewall: $(firewall active 2>/dev/null)"

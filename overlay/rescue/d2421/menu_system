@@ -1,0 +1,6 @@
+#=System (D2421)
++ Back | exit 1
++ Device Info | TITLE="Device_Information" ushow devinfo2
++ Log Write Frequency > $(d2421_log_ctl status) | umenu log_cfg
++ About OOWOW | about
+# END

@@ -1,0 +1,29 @@
+# user env
+
+#= user uboot env (D2421 Nebula Capsule II v12 - Default-On Configurable Easy Wi-Fi + Early Realtime Logger)
+
+  LINUX_ADDR=0x8080000
+  IMAGE_ADDR=0x8080000
+
+UINITRD_ADDR=0x8000000
+ UIMAGE_ADDR=0x6000000
+ INITRD_ADDR=0x3000000
+
+    DTB_ADDR=0x1000000
+dtb_mem_addr=0x1000000
+
+   LOGO_ADDR=0x30000000
+  LOGO_ADDR2=0x7f800000
+    ENV_ADDR=0x32000000
+   HOOK_ADDR=0x31000000
+ SCRIPT_ADDR=0x33000000
+ NETSCR_ADDR=0x34000000
+
+cmdline=rw panic=0 net.ifnames=0 log_buf_len=4M loglevel=1 quiet fbcon=font:VGA8x16 video=HDMI-A-1:1280x720@60e
+
+rescue_custom=
+rescue_custom=kresq_type=sd config_test=sd
+
+KRESCUE_TIME=1779408000
+KRESCUE_DATE=Fri May 22 00:00:00 2026
+KRESCUE_VER=260522.000

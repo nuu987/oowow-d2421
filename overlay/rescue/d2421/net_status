@@ -1,0 +1,281 @@
+#!/bin/sh
+
+## hyphop ## (D2421 v10 dynamic USB/Ethernet net_status)
+
+#= net status
+
+t=""
+
+CONNECTED=CONNECTED
+NO_CONNECTION=NO_CONNECTION
+
+CHK_HOST_NAME=dl.khadas.com
+CHK_IP=8.8.8.8
+
+#DEBUG=1
+
+SHOW_ALL=1
+SHOW_WIFI=
+SHOW_ETH=
+SHOW_USB=
+SHOW_RESOLV=
+SHOW_WWW=
+SHOW_WWW_IP=
+SHOW_USER=
+
+for v in $@; do
+    case $v in
+	*usb*)
+	SHOW_ALL=
+	SHOW_USB=1
+	;;
+	*wifi*)
+	SHOW_ALL=
+	SHOW_WIFI=1
+	;;
+	*eth*)
+	SHOW_ALL=
+	SHOW_ETH=1
+	;;
+	*resolv|names*)
+	SHOW_ALL=
+	SHOW_RESOLV=1
+	;;
+	*www|internet|web*)
+	SHOW_ALL=
+	SHOW_WWW=1
+	;;
+	*geo*)
+	SHOW_ALL=
+	SHOW_WWW_IP=1
+	;;
+	*user*)
+	SHOW_ALL=
+	SHOW_USER=1
+	;;
+    esac
+done
+
+[ "$SHOW_ALL" ] && {
+SHOW_WIFI=1
+SHOW_ETH=1
+SHOW_USB=1
+SHOW_RESOLV=1
+SHOW_WWW=1
+SHOW_HOST_NAME=1
+}
+
+WIFI_SSID=
+WIFI_FREQ=
+WIFI_MODE=
+WIFI_STATE=
+WIFI_IP=
+
+for w in /sys/class/net/wlan*; do
+[ -d $w ] || break
+
+S=/tmp/wpa_cli.status
+
+wpa_cli status > $S 2>/dev/null
+
+while read -r s; do
+    case $s in
+	ssid=*)
+	WIFI_SSID=${s#*=}
+	;;
+	freq=*)
+	WIFI_FREQ=${s#*=}
+	;;
+	mode=*)
+	WIFI_MODE=${s#*=}
+	;;
+	wpa_state=*)
+	WIFI_STATE=${s#*=}
+	;;
+	ip_address=*)
+	WIFI_IP=${s#*=}
+	;;
+    esac
+done < $S
+
+done
+
+WIFI_SSID=${WIFI_SSID//\\x??/.}
+
+WLAN_IP=$(cat /tmp/net/wlan0/ip 2>/dev/null)
+WLAN_ROUTER=$(cat /tmp/net/wlan0/router 2>/dev/null)
+WLAN_HOST_NAME=$(cat /tmp/net/wlan0/hostname 2>/dev/null)
+
+HOTSPOT=/tmp/hotspot/mode
+[ -s $HOTSPOT ] && HOSTAPD=1
+
+[ "$DEBUG" ] && echo "[d] SHOW_WIFI..." >&2
+[ "$SHOW_WIFI" ] && {
+## WIFI BEGIN
+
+[ "$WIFI_STATE" ] || \
+    [ "$HOSTAPD" ] || \
+    echo "# WiFi
+${t}STATE  : OFF
+"
+
+    [ "$HOSTAPD" ] && {
+    AP_SSID=$(grep ssid= /tmp/hostapd.conf 2>/dev/null || cat /tmp/hotspot/ssid 2>/dev/null || echo UNDEF_ )
+    AP_SSID=${AP_SSID#*=}
+
+    AP_PASS=$(grep wpa_passphrase= /tmp/hostapd.conf 2>/dev/null || cat /tmp/hotspot/pass 2>/dev/null || echo UNDEF_ )
+    AP_PASS=${AP_PASS#*=}
+
+    [ "$PASS_HIDE" ] && {
+    AP_PASS=${AP_PASS//?/X}
+    }
+
+    AP_DEV=$(cat /tmp/hotspot/dev 2>/dev/null)
+    [ -n "$AP_DEV" ] || AP_DEV=wlan1
+
+    echo "# WiFi hotspot - control device
+${t}SSID   : $AP_SSID
+${t}PASS   : $AP_PASS
+${t}STATUS : $(DETAILED=Y hotspot state)"
+
+    for AP_CLIENT_IP in $(hotspot.clients); do
+    AP_CLIENT_CHK=
+    ping -I"$AP_DEV" -w1 -c1 $AP_CLIENT_IP 2>/dev/null 1>/dev/null && AP_CLIENT_CHK=$CONNECTED
+    echo "\
+${t}CLIENT : $AP_CLIENT_IP $AP_CLIENT_CHK"
+    done
+
+    echo ""
+
+    } # HOSTAPD
+
+    [ "$WIFI_STATE" ] && {
+    WIFI_CHK=
+
+    [ "$WLAN_ROUTER" ] && \
+	ping -Iwlan0 -w1 -c1 $WLAN_ROUTER 2>/dev/null 1>/dev/null && \
+	WIFI_CHK=OK
+
+    [ "$WIFI_FREQ" ] && \
+	WIFI_FREQ_=" ${WIFI_FREQ:0:1}G"
+
+    echo "# WiFi $WIFI_MODE
+${t}STATE  : $WIFI_STATE
+${t}HWMAC  : $(cat /sys/class/net/wlan0/address)
+${t}SSID   : $WIFI_SSID $WIFI_FREQ_
+${t}ROUTER : $WLAN_ROUTER $WIFI_CHK
+${t}IP     : $WIFI_IP $WLAN_HOST_NAME
+"
+    } ## WIFI_STATE
+
+} ## WIFI END
+
+[ "$DEBUG" ] && echo "[d] PREP_ETH..." >&2
+
+ETH_CHK=
+ETH_HOST_NAME=
+if [ -d /sys/class/net/eth0 ] ; then
+    ETH_STATE=$(cat /sys/class/net/eth0/operstate 2>/dev/null)
+    ETH_ROUTER=$(cat /tmp/net/eth0/router 2>/dev/null)
+    [ -n "$ETH_ROUTER" ] || ETH_ROUTER=$(ip route show dev eth0 2>/dev/null | awk '/default/{print $3; exit}')
+    ETH_IP=$(ipaddr eth0 2>/dev/null)
+
+    case $ETH_STATE in
+	down)
+	    ETH_ROUTER=
+	    ETH_IP=
+	;;
+    esac
+
+    [ "$ETH_ROUTER" ] && \
+	ping -Ieth0 -w1 -c1 $ETH_ROUTER 2>/dev/null 1>/dev/null && \
+	ETH_CHK=OK
+    [ -z "$ETH_CHK" ] && [ -n "$ETH_IP" ] && ETH_CHK=OK
+
+    ETH_SPEED=
+    [ "$ETH_STATE" = "up" ] && {
+	SPD=$(cat /sys/class/net/eth0/speed 2>/dev/null)
+	[ -n "$SPD" ] && [ "$SPD" -gt 0 ] 2>/dev/null && ETH_SPEED="${SPD}Mbit"
+    }
+    ETH_HOST_NAME=$(cat /tmp/net/eth0/hostname 2>/dev/null)
+
+    [ "$SHOW_ETH" ] && {
+	echo "# Ethernet (USB)
+${t}STATE  : $ETH_STATE $ETH_SPEED
+${t}HWMAC  : $(cat /sys/class/net/eth0/address 2>/dev/null)"
+	[ -n "$ETH_ROUTER" ] && echo "${t}ROUTER : $ETH_ROUTER $ETH_CHK"
+	[ -n "$ETH_IP" ] && echo "${t}IP     : $ETH_IP $ETH_HOST_NAME"
+	echo ""
+    }
+fi
+
+[ "$DEBUG" ] && echo "[d] SHOW_USB..." >&2
+USB_CHK=
+[ "$SHOW_USB" ] && {
+    for udir in /sys/class/net/usb* /sys/class/net/eth[1-9]*; do
+	[ -d "$udir" ] || continue
+	UDEV=${udir##*/}
+	U_STATE=$(cat "$udir/operstate" 2>/dev/null)
+	U_MAC=$(cat "$udir/address" 2>/dev/null)
+	U_IP=$(ipaddr "$UDEV" 2>/dev/null)
+	U_ROUTER=$(cat "/tmp/net/$UDEV/router" 2>/dev/null)
+	[ -n "$U_ROUTER" ] || U_ROUTER=$(cat /tmp/net/usb/router 2>/dev/null)
+	[ -n "$U_ROUTER" ] || U_ROUTER=$(ip route show dev "$UDEV" 2>/dev/null | awk '/default/{print $3; exit}')
+	U_DNS=$(cat /tmp/net/usb/dns 2>/dev/null)
+	U_CHK=
+	if [ -n "$U_ROUTER" ]; then
+	    ping -I"$UDEV" -w1 -c1 "$U_ROUTER" >/dev/null 2>&1 && U_CHK=OK
+	fi
+	if [ -z "$U_CHK" ] && [ -n "$U_IP" ]; then
+	    U_CHK=OK
+	fi
+	[ -n "$U_CHK" ] && USB_CHK=OK
+
+	echo "# Usb-Net ($UDEV)
+${t}STATE  : ${U_STATE:-unknown}
+${t}HWMAC  : $U_MAC
+${t}IP     : ${U_IP:-DHCP_WAIT}"
+	[ -n "$U_ROUTER" ] && echo "${t}ROUTER : $U_ROUTER $U_CHK"
+	[ -n "$U_DNS" ] && echo "${t}DNS    : $U_DNS"
+	echo ""
+    done
+}
+
+[ "$DEBUG" ] && echo "[d] SHOW_RESOLV..." >&2
+
+MDNS=$(hostname).local
+
+[ "$SHOW_RESOVL" ] && {
+echo "# System network names
+${t}MDNS   : $MDNS
+${t}DHCP   : $WLAN_HOST_NAME $ETH_HOST_NAME $(hostname)
+"
+}
+
+[ "$SHOW_WWW" ] && {
+WWW_STATE=$NO_CONNECTION
+WWW_DNS=
+
+[ "$ETH_CHK" -o "$WIFI_CHK" -o "$USB_CHK" ] && {
+[ "$DEBUG" ] && echo "[d] SHOW_WWW..." >&2
+
+CHK_HOST=$(resolveip -t 2 $CHK_HOST_NAME)
+
+[ "$CHK_HOST" ] && {
+    WWW_DNS=OK
+}
+
+ping -w2 -c1 $CHK_IP 2>/dev/null 1>/dev/null && WWW_STATE=$CONNECTED
+
+}
+
+echo "# Internet
+${t}DNS    : $WWW_DNS
+${t}STATE  : $WWW_STATE
+"
+}
+
+[ "$SHOW_WWW" ] && {
+echo "# Hosts
+${t}SYSTEM : $MDNS"
+}

@@ -1,0 +1,221 @@
+#!/bin/sh
+
+## hyphop ##
+
+#= krescue firewall
+
+MODES="block allow disabled"
+
+USAGE(){ echo "USAGE: ${0##*/} [--gui] [MODE|ACTION|ARGS|--help] $1
+
+MODES   : $MODES
+ACTIONS : $(upcase $MODES) - apply without change mode
+ARGS    : active | mode | show | load | reload | TOGGLE
+
+    active      - display current state
+    mode        - display current mode
+    show        - display current iptables rules
+    load|reload - applay current mode
+    TOGGLE      - toggle BLOCK ALLOW action
+"
+}
+
+PROG=$0
+
+DEFAULT=disabled
+
+GUI_TITLE="Firewall mode"
+
+ABOUT_block="Block all incoming connections *SECURE*"
+ABOUT_allow="Allow incoming from local networks *RECOMMEND*"
+ABOUT_disabled="Allow all connections, firewall disabled *DANGER*"
+
+FIREWALL_CONF=/config/firewall
+S=/tmp/firewall_sel
+ACTIVE=/tmp/firewall_act
+
+disabled(){
+    [ "$GUI" ] || \
+	echo "[i] setup $ACTION mode"
+    iptables-restore < $PROG.clean
+    [ "$NO_MSG" ] || \
+	sys_status_message "Firewall: $ADD_TEXT$ABOUT_disabled"
+    echo disabled > $ACTIVE
+
+    led blink red
+
+}
+
+block(){
+    [ "$GUI" ] || \
+	echo "[i] setup $ACTION mode"
+
+    iptables-restore < $PROG.base
+    [ "$NO_MSG" ] || \
+	sys_status_message "Firewall: $ADD_TEXT$ABOUT_block"
+    echo block > $ACTIVE
+
+    led br red >/dev/null 2>&1
+
+}
+
+allow(){
+    [ "$GUI" ] || \
+	echo "[i] setup $ACTION mode"
+
+    iptables-restore < $PROG.base
+    iptables-restore --noflush < $PROG.private
+    [ "$NO_MSG" ] || \
+	sys_status_message "Firewall: $ADD_TEXT$ABOUT_allow"
+    echo allow > $ACTIVE
+
+    led off red >/dev/null 2>&1
+
+}
+
+# TMP MODE without change config
+
+for a in $@; do
+    case $a in
+    -h|--help) USAGE && exit ;;
+    esac
+done
+
+case $1 in
+    --gui)
+    GUI=1
+    ;;
+    active)
+    cat $ACTIVE 2>/dev/null || echo undefined
+    exit 0
+    ;;
+    act)
+#    case $(cat $ACTIVE) in
+    case $(cat /config/firewall 2>/dev/null) in
+	allow) echo Allow Incoming...  ;;
+	block) echo Block Incoming... ;;
+	disabled) echo Disabled Allow All;;
+	*) echo Undefined ;;
+    esac
+    exit 0
+    ;;
+    DISABLED|DISABLE)
+    ADD_TEXT="Temporary "
+    disabled
+    exit
+    ;;
+    ALLOW)
+    ADD_TEXT="Temporary "
+    allow
+    exit
+    ;;
+    BLOCK)
+    ADD_TEXT="Temporary "
+    block
+    exit
+    ;;
+    TOGGLE)
+    ADD_TEXT="Temporary "
+    toogle
+    exit
+    ;;
+    show)
+    echo "[i] show iptables rules"
+    iptables -L -n -v -x
+    exit
+    ;;
+    "")
+    USAGE X
+    exit
+    ;;
+esac
+
+SEP="::"
+
+. /opt/krescue.configs
+
+truncate -s0 $FIREWALL_CONF
+
+for s in $config_firewall; do
+    echo $s >> $FIREWALL_CONF
+done
+
+[ -s "$FIREWALL_CONF" ] || \
+    echo $DEFAULT > $FIREWALL_CONF
+
+[ "$1" ] || {
+    USAGE && exit
+}
+
+MODE=$(cat $FIREWALL_CONF)
+
+#GUI=
+gui(){
+
+    L=
+    ON_=
+    H=0
+    GUI_INFO="
+Current mode is: \Z1$MODE\Zn"
+
+    L=/tmp/fw.dialog
+    truncate -s0 $L
+
+    for m in $MODES; do
+	[ "$m" = "$MODE" ] && ON_=$m
+	eval AB=\$ABOUT_$m
+	echo "$m \"$AB\" \\" >> $L
+	H=$((H+1))
+    done
+
+#	--hline "F1 - help" --hfile "$0.help" \
+
+    dialog --title "$GUI_TITLE" \
+	--no-collapse \
+	--default-item $ON_ \
+	--menu "$GUI_INFO" \
+	0 0 $H --file $L 2>$S || exit 1
+
+    ACTION=$(cat $S)
+    mv $S $FIREWALL_CONF
+
+} # gui end
+
+case $1 in
+    mode)
+    echo "$MODE"
+    exit 0
+    ;;
+    load|reload)
+    ACTION=$MODE
+    ;;
+    *)
+    ACTION=$1
+    ;;
+esac
+
+[ "$GUI" ] && gui
+
+case "$ACTION" in
+    disabled)
+    disabled
+    echo $ACTION > $FIREWALL_CONF
+    [ "$NO_SAVE" ] || \
+	krescue.configs -s 1>/dev/null 2>&1
+    ;;
+    block)
+    block
+    echo $ACTION > $FIREWALL_CONF
+    [ "$NO_SAVE" ] || \
+	krescue.configs -s 1>/dev/null 2>&1
+    ;;
+    allow)
+    allow
+    echo $ACTION > $FIREWALL_CONF
+    [ "$NO_SAVE" ] || \
+	krescue.configs -s 1>/dev/null 2>&1
+    ;;
+    *)
+    USAGE
+    exit 1
+esac

@@ -1,0 +1,80 @@
+#!/bin/sh
+# Manage D2421 continuous logging write frequency: 60 | 30 | 10 | 5 | realtime (default)
+CFG_RAM=/tmp/d2421_log_interval
+PIDF=/tmp/d2421_logger.pid
+
+normalize_mode() {
+    case "$1" in
+        60|60s) echo "60" ;;
+        30|30s) echo "30" ;;
+        10|10s) echo "10" ;;
+        5|5s)   echo "5" ;;
+        realtime|Realtime|REALTIME|0|now|immediate) echo "realtime" ;;
+        *) echo "realtime" ;;
+    esac
+}
+
+pretty_mode() {
+    case "$1" in
+        60) echo "60s" ;;
+        30) echo "30s" ;;
+        10) echo "10s" ;;
+        5)  echo "5s" ;;
+        realtime) echo "Realtime" ;;
+        *) echo "Realtime" ;;
+    esac
+}
+
+get_mode() {
+    local m=""
+    [ -s "$CFG_RAM" ] && read -r m < "$CFG_RAM"
+    normalize_mode "$m"
+}
+
+save_mode_usb() {
+    local val="$1"
+    local lock=/tmp/d2421_usb_cfg.lock
+    local i=0
+    while ! mkdir "$lock" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -ge 10 ] && return 1
+        sleep 1
+    done
+    local d mnt
+    d=$(blkid -o device -t LABEL=rescue 2>/dev/null | head -n 1)
+    if [ -b "$d" ]; then
+        mnt=/tmp/d2421_cfg_mnt
+        mkdir -p "$mnt"
+        if mount -o rw "$d" "$mnt" 2>/dev/null; then
+            mkdir -p "$mnt/rescue/config"
+            printf '%s\n' "$val" > "$mnt/rescue/config/log_interval"
+            sync
+            umount "$mnt" 2>/dev/null
+        fi
+    fi
+    rmdir "$lock" 2>/dev/null
+}
+
+case "$1" in
+    get)
+        get_mode
+        ;;
+    status|"")
+        pretty_mode "$(get_mode)"
+        ;;
+    set)
+        NEW=$(normalize_mode "$2")
+        printf '%s\n' "$NEW" > "$CFG_RAM"
+        save_mode_usb "$NEW" >/dev/null 2>&1 &
+        logger -t d2421_logger "Log write frequency changed to $(pretty_mode "$NEW")"
+        sys_status_message "Log Frequency set to: $(pretty_mode "$NEW")"
+        # Signal logger daemon to switch mode immediately
+        if [ -s "$PIDF" ]; then
+            PID=$(cat "$PIDF" 2>/dev/null)
+            [ -n "$PID" ] && kill -USR1 "$PID" 2>/dev/null
+        fi
+        ;;
+    *)
+        echo "Usage: d2421_log_ctl [status|get|set <60|30|10|5|realtime>]"
+        ;;
+esac

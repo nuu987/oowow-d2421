@@ -1,0 +1,11 @@
+#!/bin/sh
+# Block Khadas OOWOW online self-update so D2421 patches on rescue partition are never overwritten
+case "$1" in
+    --user|-user)
+        dialog --title "D2421 Safety Guard" --msgbox "Online Khadas VIM1 system update is disabled on Nebula Capsule II (D2421) to prevent overwriting D2421 patches." 7 62
+        exit 1
+        ;;
+    *)
+        exit 0
+        ;;
+esac

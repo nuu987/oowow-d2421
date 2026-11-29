@@ -1,0 +1,83 @@
+#!/bin/sh
+# Ensure exFAT `dumps` partition exists on the OOWOW USB drive and is mounted RW.
+# - On first boot of a newly flashed USB drive (no 2nd partition), automatically creates & formats `dumps`.
+# - If `dumps` already exists, NEVER reformats or erases anything!
+# - Prints the active mountpoint (e.g. /tmp/mounts/dumps) to stdout.
+
+PATH_ONLY=0
+[ "$1" = "--path-only" ] && PATH_ONLY=1
+
+find_mounted_dumps() {
+    # Prefer /tmp/mounts/dumps if already mounted on a real block device (not tmpfs)
+    if grep -qE '^/dev/.* /tmp/mounts/dumps ' /proc/mounts 2>/dev/null; then
+        echo "/tmp/mounts/dumps"
+        return 0
+    fi
+    # Otherwise check if LABEL=dumps is mounted anywhere (e.g. /tmp/mounts/USB-sda2-dumps)
+    local ddev mnt
+    ddev=$(blkid -o device -t LABEL=dumps 2>/dev/null | head -n 1)
+    if [ -b "$ddev" ]; then
+        mnt=$(awk -v d="$ddev" '$1==d {print $2; exit}' /proc/mounts 2>/dev/null)
+        if [ -n "$mnt" ] && [ -d "$mnt" ]; then
+            echo "$mnt"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+if [ "$PATH_ONLY" -eq 1 ]; then
+    find_mounted_dumps
+    exit $?
+fi
+
+# Wait briefly for USB block device with LABEL=rescue
+t=0
+RESCUE_PART=""
+while [ "$t" -lt 15 ]; do
+    RESCUE_PART=$(blkid -o device -t LABEL=rescue 2>/dev/null | head -n 1)
+    [ -b "$RESCUE_PART" ] && break
+    sleep 1
+    t=$((t + 1))
+done
+[ -b "$RESCUE_PART" ] || exit 1
+
+modprobe exfat 2>/dev/null
+
+# If already mounted at /tmp/mounts/dumps on real device, done!
+if grep -qE '^/dev/.* /tmp/mounts/dumps ' /proc/mounts 2>/dev/null; then
+    echo "/tmp/mounts/dumps"
+    exit 0
+fi
+
+# Check if LABEL=dumps partition exists; if not, safely create it via store_part_add -usb (NO --force!)
+DUMPS_DEV=$(blkid -o device -t LABEL=dumps 2>/dev/null | head -n 1)
+if [ ! -b "$DUMPS_DEV" ]; then
+    logger -t d2421_dumps "No dumps partition found on USB -> auto-creating exFAT dumps partition"
+    store_part_add -usb >/tmp/d2421_dumps_create.log 2>&1
+    sleep 1
+    DUMPS_DEV=$(blkid -o device -t LABEL=dumps 2>/dev/null | head -n 1)
+fi
+
+if [ ! -b "$DUMPS_DEV" ]; then
+    logger -t d2421_dumps "Failed to locate/create dumps partition"
+    exit 1
+fi
+
+# Move/mount dumps cleanly to /tmp/mounts/dumps so Dump/Write eMMC reuse it without unmounting
+store_part_mount -usb >/tmp/d2421_dumps_mount.log 2>&1
+
+MNT=$(find_mounted_dumps)
+if [ -n "$MNT" ]; then
+    echo "$MNT"
+    exit 0
+fi
+
+# Direct fallback mount if store_part_mount returned non-zero
+mkdir -p /tmp/mounts/dumps
+if mount -o rw "$DUMPS_DEV" /tmp/mounts/dumps 2>/dev/null; then
+    echo "/tmp/mounts/dumps"
+    exit 0
+fi
+
+exit 1

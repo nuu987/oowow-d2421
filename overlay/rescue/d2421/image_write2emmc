@@ -1,0 +1,1099 @@
+#!/bin/sh
+
+## hyphop ##
+
+#= write image to internal storages
+
+#tty_line
+
+[ -e /tmp/store.switch ] && store switch
+
+######VIM3.1587111539.15634268160-bytes.emmc.img.zst
+FILL="----------------------------------------------"
+NL=$'\n'
+
+DISK_TYPE="emmc"
+DISK_TYPE=$(storage_type)
+
+DELAY=10
+
+TTY=$(tty)
+
+. /opt/lang.lib
+. /opt/progress1
+
+AP=/tmp/autoinstall.pid
+LED_BLOCKED=/tmp/led.blocked
+
+#progress2 TEST < $TTY > $TTY &
+#exit 0
+
+export HELP_="$0.help"
+
+MNT_PATH=/tmp/mounts
+DUMP_PATH=$MNT_PATH/dumps
+
+[ "$LOCKDIR" ] && {
+    SRC="$LOCKDIR"
+}
+
+[ "$LOCKDIR" ] || \
+    LOCKDIR=$MNT_PATH
+
+export LOCKDIR="$LOCKDIR"
+
+mkdir -p $DUMP_PATH
+
+. $(dirname $0)/krescue_image.lib
+
+
+bg_=
+
+WAIT_DELAY=$DELAY
+
+WAIT(){
+    [ "$TITLE_" ] || TITLE_="${NL}  wait..."
+    [ "$WAIT_" ] || WAIT_=$WAIT_DELAY
+    mm_="$@"
+    bg_=
+    dialog  \
+    --title "$mm_" \
+    --colors \
+    --no-ok \
+    --no-cancel \
+    --pause "$TITLE_" 7 0 $WAIT_ &
+    bg_=$!
+    WAIT_=
+}
+
+ERR_(){
+    s=${1-1}
+    shift
+    msg="$@"
+
+	[ -s "$AP" ] && echo 0 > "$AP" && echo -1 > "$AP".err
+
+    led_alarm_error >/dev/null 2>&1
+
+    dialog  \
+    --title "Error" \
+    --colors \
+    --no-collapse \
+    --ok-label "Exit" \
+    --msgbox "
+\Z1$s: $msg\Zn" 0 0
+
+    led_alarm_default >/dev/null 2>&1
+
+    exit $s
+}
+
+#SRC=
+CHK_BEFORE=
+AUTO=
+NOOP=
+DEFAULT=
+
+#SPLASH=1
+
+#CHK_ONLINE=
+
+for a in $@; do
+    case "$a" in
+    -s*)
+    WRITE=${a#-s}
+    ;;
+    --size=*)
+    WRITE=${a#*=}
+    ;;
+    --auto|-a)
+    AUTO="--auto"
+    DEFAULT="-y"
+    #timeout="--timeout 2"
+    ASK_WAIT=2
+    ;;
+    --noop|-n)
+    NOOP="-n"
+    ;;
+    --check|-c)
+    CHK_BEFORE=1
+    ;;
+    --online|-u)
+    CHK_ONLINE=
+    ;;
+    --splash)
+    SPLASH=1
+    ;;
+    *)
+    [ "$a" = "/tmp/mounts/dumps/downloads" ] && SRC="$a"
+    [ "$a" = "/tmp/mounts/dumps" ] && SRC="$a"
+
+    ## aditional check
+    #[ -e "$a" ] && SRC="$a"
+    [ -e "$a" ] || \
+	ERR_ 1 "Image not found: $a"
+
+    SRC="$a"
+
+    #F=${$a}
+    ;;
+    esac
+done
+
+#echo "SRC: $SRC"
+#exit 0
+
+BOARD=$(board_name)
+
+#export EXT=".img.gz .img.xz .img.zst .img.zstd .sfs .kresq .zip .list"
+
+PRE_=
+#ls | grep -i -e "^\(vim\|edge\)[.-_ ]"
+
+b_=" "
+d_="[\.\_\ \-]"
+
+case $BOARD in
+    VIM1S)
+    PRE_="$d_(vim1s)$d_.*"
+    ;;
+    VIM4)
+    PRE_="$d_(vim4)$d_.*"
+    ;;
+    Edge2)
+    PRE_="$d_(edge2)$d_.*"
+    ;;
+    D2421)
+    PRE_="$d_(d2421|dm8261|nebula|vim1)$d_.*"
+    ;;
+    VIM1)
+    PRE_="$d_(generic|khadas|vim1|vim12|vim21|vim|vimx)$d_.*"
+    ;;
+    VIM2)
+    PRE_="$d_(generic|khadas|vim2|vim12|vim21|vimx)$d_.*"
+    ;;
+    VIM3)
+    PRE_="$d_(generic|khadas|vim3|vim3x|vimx)$d_.*"
+    ;;
+    VIM3L)
+    PRE_="$d_(generic|khadas|vim3l|vim3x|vimx)$d_.*"
+    ;;
+    Edge)
+    PRE_="$d_(generic|khadas|edge|edge1)$d_.*"
+    ;;
+esac
+
+EXTRA_2="All files"
+EXTRA_1="$BOARD only"
+
+#EXTRA_=
+[ "$EXTRA_" ] || EXTRA_="$EXTRA_1"
+
+make_filters(){
+    PRE2=
+    [ "$EXTRA_" = "$EXTRA_1" ] && PRE2="$PRE_"
+
+    FILTER="(($PRE2(.img.gz|.img.xz|.img.zst|.img.zstd|.sfs|.kresq))|.list|.info|.txt)\$"
+    export FILTER="$FILTER"
+
+    [ "$WIZARD" ] || \
+    export EXTRA_="$EXTRA_"
+    [ "$WIZARD" ] || \
+    export EXTRA2="More"
+
+    # filter for raw dump images
+    FILTER2="${PRE_#*\]}(.img.gz|.img.xz|.img.zst|.img.zstd)\$"
+
+}
+
+make_filters
+
+###
+### begin
+###
+
+MNT_CHK=$(grep -m1 /tmp/mounts/dump /proc/mounts)
+[ ! "$MNT_CHK" -o "$CHK_ONLINE" ] && {
+( # progress wait begin
+[ ! "$MNT_CHK" ] && {
+    MOUNT_FAST=1 mount.lan.samba.configs
+    store_part_mount || \
+    KRESQ=1 store_part_mount || \
+    exit 1
+}
+
+[ "$CHK_ONLINE" ] && \
+    cd $SRC && \
+    true # D2421: Khadas online image download disabled
+
+    WAIT=15 mega_images_get_kill >/tmp/mega_images_get_kill.log 2>&1 & # add some additional watchdog  to bg
+
+) 1>/dev/null 2>&1 &  # progress wait end
+progress1
+}
+
+pkill -f mega_images_get_kill >/dev/null 2>&1  # kill watchdog himself too
+
+# need only once
+export CHK_ONLINE=
+
+grep -q /tmp/mounts/dump /proc/mounts || {
+    dialog --title "Error" --msgbox "MOUNT_ERROR" 0 0
+    exit 123
+}
+
+MEGA_GET_ERROR="/tmp/mega_get.error"
+
+mega_status_check(){
+
+    [ -s $MEGA_GET_ERROR ] || return
+
+	MEGA_ERROR=$(cat $MEGA_GET_ERROR)
+
+	case "$MEGA_ERROR" in
+	    *writ*)
+	    MEGA_ERROR="$MEGA_ERROR
+- --------------------------------------------
+SOLUTIONS
+    1) Advanced menu - Format SD dumps Storage
+    2) Advanced menu - Switch SD / RAM Storage
+    3) or just remove SD card and use RAM only
+    4) or try fix storage problem by yourself!
+"
+	    ;;
+	    *etwork*)
+	    MEGA_ERROR="$MEGA_ERROR$LNG_SOL_NET_FAIL"
+	    ;;
+	esac
+	rm -f $MEGA_GET_ERROR
+	dialog --title "Warning" --msgbox "$MEGA_ERROR" 0 0
+
+    return 1
+}
+
+mega_status_check
+
+## need check storage status
+
+##
+
+[ "$SRC" ] || \
+    cd $DUMP_PATH
+
+[ -d "$SRC" ] && \
+    cd $SRC && SRC=
+
+[ -f "$SRC" ] || \
+while [ "1" ] ; do
+
+    make_filters
+
+    export ACTIVE_DOWNLOADS=$(downloads -n)
+
+    #store_part_mount -i -q
+    #SD (dumps-SC16G) 14.7G / 46% USED: 6.8G FREE: 7.9G
+
+    # TITLE_="++ $(store_part_mount -i -q)" \
+    TEXT="$LNG_IMAGE_WRITE_SELECT $DISK_TYPE: \Z1$BOARD\Zn board, DL:$ACTIVE_DOWNLOADS$ADD_LINE"
+
+    [ "$WIZARD" ] && {
+    TEXT="$LNG_IMAGE_WRITE_SELECT2"
+    [ "$ACTIVE_DOWNLOADS" -gt 0 ] && \
+    TEXT="$TEXT [ DL:$ACTIVE_DOWNLOADS$ADD_LINE ]"
+    }
+    [ "$WIZARD" ] || \
+    TEXT="$TEXT\n- ---------------------------------------------------\n\Z5$(store_part_mount -i -q)\Zn"
+
+    ADD_LINE=
+    #W=80 \
+    TEXT="$TEXT" \
+    ufiled  2>/dev/null
+    r=$?
+
+    export FILE_SELECTED_ID=$(cat /tmp/fselect.id 2>/dev/null)
+
+    case $r in
+	0)
+	# ok
+	break
+	;;
+	255|1)
+	# escape
+	exit 1
+	;;
+	2)
+	PWD_=$(cat /tmp/fselect.pwd)
+	cd $PWD_
+	(
+	export FILE_SELECTED=$(cat /tmp/fselect)
+	export FILE_NAME=${FILE_SELECTED##*/}
+	export TITLE="./${PWD_##*/}"
+
+	[ "$FILE_NAME" ] || umenu images
+	[ "$FILE_NAME" ] && umenu images2
+	)
+	;;
+	3) # extra #
+	cd $(cat /tmp/fselect.pwd)
+	[ "$EXTRA_" = "$EXTRA_1" ] && EXTRA_="$EXTRA_2" || EXTRA_="$EXTRA_1"
+	continue
+	;;
+    esac
+
+done
+
+[ -f "$SRC" ] || \
+SRC="$(cat /tmp/fselect)"
+
+SRC_NAME=$(basename "$SRC")
+
+# no need print in gui mode
+#echo "SRC: $SRC ++ NAME: $SRC_NAME"
+
+#PAUSED=
+
+ASK(){
+
+[ -f "$SRC" ] || {
+    return 0
+}
+
+timeout=
+[ "$ASK_WAIT" ] && \
+timeout="--timeout $ASK_WAIT"
+
+ASK_B=$(utime)
+
+dialog  \
+    --title "$TITLE" \
+    --colors \
+    --no-collapse \
+    --ok-label "$LNG_BTN_WRITE"  \
+    --cancel-label "$LNG_BTN_CANCEL" \
+    --extra-button \
+    --extra-label "$LNG_BTN_CHECK" \
+    --help-button \
+    --help-label "$LNG_BTN_HELP" \
+    $timeout \
+    --yesno "$@" 0 0
+
+}
+
+[ -e "$SRC" ] || {
+    tty_line
+    echo "[w] file not selected --$SRC-- ">&2
+    sleep 2
+    exit 1
+}
+
+
+#DST=$(MMC_SETUP=1 mmc_disk 2>/dev/null)
+#DST=${DST-$(MMC_SETUP=1 storage_disk 2>/dev/null)}
+export DST=${DST-$(MMC_SETUP=1 storage_disk 2>/dev/null)}
+
+#DST=
+
+[ "$DST" ] || ERR_ 13 "internal storage not detected"
+
+#DST=$(mmcdisk mmc)
+SIZE="$(cat /sys/class/block/${DST#/dev/}/size)"
+SIZEB=$((SIZE*512))
+SIZEM=$((SIZE/(2*1024*1024)))
+
+# debug
+#echo $SIZE
+#exit 0
+
+SIZEF=$(stat -c%s "$SRC")
+SIZEH=$(humanize $SIZEF)
+
+S=
+
+need_download_check(){
+    kresq_completed "$SRC" 1>/dev/null 2>/dev/null || {
+
+	[ -e "$SRC.url" ] && {
+	    ## start download
+	    [ -s "$SRC" ] || {
+	    image_download_ask "$SRC" 2>/dev/null
+	    [ "$?" = "111" ] || exec $0 "$(dirname "$SRC")"
+	    }
+	    ## check status and refresh
+	    image_download_status -w5 -m "$SRC" 2>/dev/null || {
+		exec $0 "$(dirname "$SRC")"
+		exit 0
+	    }
+
+	}
+
+    }
+}
+
+
+case "$SRC" in
+
+    *.list)
+	DIR="$(dirname $(realpath $SRC))"
+	cd $DIR
+	#WAIT "check online images..."
+	CHK_ONLINE=Y SRC=. \
+        mega_images_get 1>/dev/null 2>&1 &
+        progress1
+	#[ "$bg_" ] && kill $bg_
+	mega_status_check
+	exec $0 "$DIR"
+    ;;
+
+#    *emmc.sfs|*emmc.kresq|*emmc.krescue.sfs)
+     *emmc.sfs|*.kresq|*.krescue.sfs|*.xz)
+#    *emmc.sfs|*.kresq|*.krescue.sfs|*.xz|*.zst)
+#    *emmc.kresq)
+
+    need_download_check
+
+#[ "" ] && {
+    WAIT "open $SRC"
+
+    # check + info
+    CHK=
+
+    kresq_meta_check "$SRC" 1>/dev/null 2>/dev/null && CHK=1
+
+    [ "$CHK" ] || \
+    krescue_image "$SRC" -i -Z 1>/dev/null 2>/dev/null && CHK=1
+
+[ "$bg_" ] && kill $bg_
+
+    [ "$CHK" ] || {
+	umsg "image $SRC broken!"
+	# cleanup
+	krescue_image $SRC -z
+	exit 1
+    }
+#}
+
+[ -f "/tmp/$SRC_NAME.matched" ] || {
+
+
+[ -s /tmp/$SRC_NAME.msg ] || {
+
+    cat <<EOF >/tmp/$SRC_NAME.msg
+Image: $SRC_NAME
+
+Image status undefined and not tested!
+
+EOF
+
+}
+
+dialog  \
+    --title "Warning" \
+    --colors \
+    --no-collapse \
+    --defaultno \
+    --yes-label "$LNG_BTN_CONTINUE" \
+    --no-label "$LNG_BTN_CANCEL" \
+    --yesno "\
+\Z1This image maybe not suitable for $BOARD\Zn
+----------------------------------------
+$(cat /tmp/$SRC_NAME.msg)" 0 0 || exit
+
+    #exit 0
+
+}
+
+SPLASH(){
+dialog  \
+    --title "Image write: $SRC3" \
+    --no-collapse \
+    --colors \
+    --ok-label "$LNG_BTN_INSTALL" \
+    --cancel-label "$LNG_BTN_CANCEL" \
+    --extra-button \
+    --extra-label "$LNG_BTN_CHECK" \
+    --yesno "$(cat /tmp/$SRC_NAME.msg)" 0 0
+}
+
+SPLASH2(){
+    dialog  \
+    --no-collapse \
+    --title "Image write: $SRC3" \
+    --colors \
+    --no-ok \
+    --no-cancel \
+    --pause "$(cat /tmp/$SRC_NAME.msg)
+
+" 0 0 1
+}
+
+[ "$AUTO" ] || SPLASH
+
+ret=$?
+
+[ "$AUTO" ] && {
+echo $$ > "$AP"
+SPLASH2
+ret="0"
+[ "$CHK_BEFORE" ] && ret=3
+}
+
+#echo "EXIT 0 CANCEL 1 HELP 2 EXTRA 3"
+#echo "[i] $ret"
+#sleep 2
+
+    case $ret in
+	0)
+	# install
+	;;
+	3)
+
+#	tty_line
+        progress2 "WAIT " "" <$TTY >$TTY &
+        pp=$!
+	OK=
+
+	#kresq_meta_image
+
+	#krescue_image "$SRC" -qq -n && OK=1
+	kresq_meta_image "$SRC" -y -c 1>/dev/null 2>/dev/null && OK=1
+
+	kill $pp
+	[ "$OK" ] && {
+	printf "OK"
+	sleep 1
+	exec $0 "$SRC" $AUTO
+	}
+	[ "$OK" ] || printf "ERROR"
+	sleep 3
+	exec $0 "$SRC"
+	exit 0
+	;;
+	*)
+	krescue_image $SRC -qq -z
+#	tty_line
+#	echo "CANCEL"
+#	sleep 1
+	exec $0
+	#"$@"
+	exit 0
+	;;
+    esac
+
+
+    DU="$(egrep ^duration: /tmp/$SRC_NAME.msg)"
+    
+    [ "$DU" ] && {
+	DU=$(echo ${DU#*:})
+	[ "$DU" -gt "-1" ] || DU=
+    }
+
+    stty -echo 2>/dev/null
+    printf "\e[?25l"
+
+    progress2 OOWOW "$DU" <$TTY >$TTY &
+    pp=$!
+
+    # need to improve logic
+    SD_DISK=$(blkid -L dumps)
+    export SD_DISK
+
+    OK=
+    # silent install
+    TTT="/tmp/$SRC_NAME.time"
+    led_alarm_flash 1>/dev/null 2>/dev/null
+#    time krescue_image "$SRC" $NOOP -qq 2>"$TTT" && OK=1
+    TIME_START=$(utime)
+    sys_status_message "Installing... ${SRC##*/}"
+    #PROGRESS_PID=$pp \
+	echo $pp > $LED_BLOCKED
+
+    krescue_image "$SRC" $NOOP $DEFAULT -qq 2>/dev/null && OK=1
+    [ -d /proc/$pp ] && kill $pp
+
+    printf "\e[?25h"
+    stty echo 2>/dev/null
+
+    TIME_END=$(utime)
+    TIME=$((TIME_END-TIME_START))
+
+#    led_alarm_default 1>/dev/null 2>/dev/null
+#    TIME=$(head -1 "$TTT")
+#    TIME=$(echo ${TIME#real})
+
+    STATUS_="FAILED!"
+    if [ "$OK" ]; then
+    STATUS_="COMPLETED"
+	echo 0 > "$AP".ok
+	led_alarm_done 1>/dev/null 2>/dev/null
+	#kbi bootmode
+    else
+	echo -1 > "$AP".err
+	fi
+
+	echo 0 > "$AP"
+    sys_status_message "Installation completed - press Reboot..."
+
+    [ "$AUTO" ] && DELAY_="--timeout $DELAY"
+
+	IMG_=$(basename "$SRC")
+	IMG_=${IMG_:0:44}
+
+    [ "$OK" ] || {
+
+    DELAY_=
+
+    led_alarm_error 1>/dev/null 2>/dev/null
+
+	error_msg=$(cat /tmp/krescue_image.error 2>/dev/null)
+
+	dialog \
+	    --no-collapse \
+	    --title "write: $STATUS_" $DELAY_ \
+	    --ok-label "BACK" \
+	    --msgbox "IMAGE: $IMG_
+DURATION: $TIME sec
+----------------------
+ERROR: $error_msg
+----------------------
+" 0 0
+    exit 1
+
+    }
+
+    boot_helper
+#    exit
+
+    SPI_NOTE=
+
+[ "" ] && {
+    #[ "$BOOTED" ] || \
+    BOOTED=$(kbi bootmode 2>/dev/null)
+    # toggle kbi boot mode
+    [ "$BOOTED" = "spi" ] && {
+    kbi bootmode mmc 1>/dev/null 2>&1
+    }
+
+    [ "$(bootedfrom 2>/dev/null)" = "spi" ] && \
+    SPI_NOTE="  just re-plug POWER cable or press POWER-OFF-ON !"
+}
+
+    led_alarm_done >/dev/null 2>&1
+
+	dialog     --no-collapse \
+	    --title "Image was written" $DELAY_ \
+	    --extra-button --extra-label "$LNG_BTN_BACK" \
+	    --ok-label "$LNG_BTN_REBOOT" \
+	    --msgbox "\
+Image   : $SRC3$IMG_
+Status  : $STATUS_
+Duration: $TIME sec
+---------------------------------------------------
+  Press $LNG_BTN_REBOOT to new system! or $LNG_BTN_BACK to continue
+---------------------------------------------------
+$SPI_NOTE" 0 0 2>/dev/null #|| exit
+
+    [ "$?" = "3" ] && exit 0
+
+    #CHANGE_BOOT_MODE=1 \
+    exec system_shutdown
+    #exit 1
+
+    ;;
+
+    *.img.zstd|*.img.zst)
+
+    need_download_check
+
+    tty_line
+
+
+    #S=$(zstd -l "$SRC" 2>/dev/null | grep ".img")
+
+    # scan bytes in filename
+
+    N=$SRC
+    bytes=
+    case $N in
+	*.*-bytes.*)
+	bytes=${N%-bytes.*}
+	bytes=${bytes##*.}
+	;;
+    esac
+
+    BYTES=$(bytes $bytes)
+
+    echo "[i] wait '$BYTES' bytes of image !!! from packed $SIZEF bytes file">&2
+
+    ;;
+    *.img.xz)
+
+    tty_line
+
+    S_=$(xz -l "$SRC" 2>/dev/null | tail -n1)
+
+    [ "$S_" ] || {
+	echo "[e] broken xz">&2
+	sleep 2
+	exit 1
+    }
+
+    si=0
+
+    for s in $S_; do
+	[ $si = 4 ] && S=$s
+	[ $si = 5 ] && { 
+	S="$S$s"
+	BYTES="$(/opt/bytes $S)"
+	break
+	}
+	si=$((si+1))
+    done
+
+    ;;
+
+    *.img.gz)
+
+    need_download_check
+
+    tty_line
+
+    # get gzip info
+    IMG_DATA=$(gzip -lN $SRC|tail -n1)
+    IMG_NAME=${IMG_DATA##*% }
+    IMG_NAME=${IMG_NAME##*/}
+
+    i=0
+    # scan sizes
+    for S in $IMG_DATA; do
+	case $i in
+	    0) IMG_PACK=$S ;;
+	    1) IMG_SIZE=$S; break ;;
+	esac
+	i=$((i+1))
+    done
+
+    # try restore size 
+    IMG_SIZE2=$IMG_SIZE
+#    for i in 1 2 3 4 5 6 7 8 9; do
+#	IMG_SIZE2=$((IMG_SIZE2+2**32))
+#	[ $IMG_SIZE2 -lt $SIZEB ] || break
+#    done
+
+    # echo "S: $IMG_SIZE->$IMG_SIZE2 ;; P $IMG_PACK :: N: $IMG_NAME">&2
+
+    # scan sizes from names
+    for N in $IMG_NAME $SRC; do
+    case $N in
+	*.*-bytes.*)
+	bytes=${N%-bytes.*}
+	bytes=${bytes##*.}
+	#echo "[i] bytes $bytes :: $IMG_NAME + $SRC">&2
+	break
+	;;
+    esac
+    done
+
+    [ "$bytes" ] && \
+    BYTES=$(bytes $bytes)
+
+    [ "$bytes" ] || {
+	bytes=$IMG_SIZE2
+	BYTES=$IMG_SIZE2
+	STOP_BYTE=""
+    }
+
+    echo "[i] wait '$BYTES' bytes of image !!! from packed $SIZEF bytes file">&2
+
+    ;;
+    *.zip)
+
+    need_download_check
+
+    tty_line
+
+    unzip -l "$SRC" "*.img" || {
+	echo "[e] broken zip">&2
+	sleep 2
+	exit 1
+    }
+
+    #S=$(unzip -l "$SRC" "*.img" 2>/dev/null | grep ".img")
+    S=$(unzip -l "$SRC" '*.img' | head -4 | tail -1 | grep ".img")
+
+    S=$(echo $S)
+
+    S=${S%% *}
+
+    [ "$S" ] || {
+    echo "[e] broken zip or wrong container !!! image file *.img !!!">&2
+    sleep 1
+    exit 1
+
+    }
+
+    BYTES=$S
+
+    echo "[i] wait '$BYTES' bytes of image !!! from zipped $SIZEF bytes file">&2
+
+    ;;
+esac
+
+INAME=${SRC%%.$BYTES*}
+INAME=${INAME%%.emmc*}
+INAME=${INAME%%.img*}
+
+#exit 1
+
+[ "$IDATE" ] || {
+IDATE=$(stat -c%y $SRC)
+IDATE=${IDATE%.*}
+}
+
+[ "$BYTES" = 0 ] && BYTES=$SIZEB
+[ "$BYTES" ] || BYTES=$SIZEB
+
+SIZEH=$(printf %08s "$(humanize $SIZEF)") #"
+BYTEH=$(printf %08s "$(humanize $BYTES)") #"
+SIZEBH=$(printf %08s "$(humanize $SIZEB)") #"
+
+IMAGE_DIR=$(dirname "$SRC")
+IMAGE_NAME=$(basename "$SRC")
+
+## CHECK filename and BOARD
+
+[ "$DEBUG" ] && {
+echo "echo $IMAGE_NAME | egrep -qi $FILTER2" >> /tmp/auto_install_match
+}
+
+echo "$IMAGE_NAME" | egrep -qi "$FILTER2" || {
+    #echo ">$FILTER2<"
+#    ERR_ 2
+    dialog \
+	--no-collapse \
+	--title "Warning" \
+	--yes-label "Continue" \
+	--yesno \
+	"
+Image and Board not matched: maybe not suitable for \Z4$BOARD\Zn
+
+\Z5$IMAGE_NAME\Zn
+
+---------------------------------------
+\Z1its can make your system non boot-able!\Zn
+---------------------------------------
+
+Are your sure?
+" \
+	0 0 || exit 1
+}
+
+TITLE="Image Write to >>> $DISK_TYPE"
+
+STOP_BYTE=${STOP_BYTE--S}
+BYTES_="${STOP_BYTE} -s $BYTES"
+
+[ "$WRITE" ] && {
+    WRITE_B=$(bytes $WRITE)
+    WRITE_H=$(humanize $WRITE_B)
+    #echo "[i] force set write $WRITE_H ($WRITE_B bytes)">&2
+    BYTES_="-Ss $WRITE_B"
+    WRITE__=$(printf "sizelimit > \Z6%08s\Zn - %s bytes" "$WRITE_H" "$WRITE_B")
+#    echo "$WRITE__"
+#    exit 0
+}
+
+ASK "
+location : \Z4$IMAGE_DIR\Zn
+$FILL
+\Z5$IMAGE_NAME\Zn
+$FILL
+date      : \Z6$IDATE\Zn
+packed    < \Z6$SIZEH\Zn - $SIZEF
+unpacked  > \Z6$BYTEH\Zn - $BYTES
+$WRITE__
+$FILL
+to        : \Z6$SIZEBH\Zn - $SIZEB bytes
+          : $DST - $DISK_TYPE disk"
+
+r=$?
+
+#echo $r
+#exit 0
+case $r in
+    0)
+    # just write
+    ;;
+    1)
+#    tty_line
+#    echo "CANCEL $r"
+    exec $0
+    sleep 1
+    exit 1
+    ;;
+    2)
+#    tty_line
+#    echo "CUSTOM $r"
+    exec $0
+    sleep 1
+    exit 1
+    ;;
+    3)
+#    tty_line
+#    echo "CHECK $r OK ;)"
+    sleep 1
+    exec $0
+    exit 1
+    ;;
+    255)
+    ASK_E=$(utime)
+    ASK_D=$((ASK_E-ASK_B))
+    #echo "$ASK_D == $ASK_WAIT"
+    # escape
+    [ "$ASK_D" = "$ASK_WAIT" ] || \
+	exit 0
+    ;;
+    *)
+    tty_line
+    echo "EXIT $r"
+    sleep 1
+    exit 1
+    ;;
+esac
+
+tty_line
+
+echo "[i] image writing wait... ${BYTES_#* } bytes"
+
+stop_(){
+echo "[i] stop">&2
+led_alarm_error >/dev/null 2>&1
+exit 0
+}
+
+trap stop_ SIGINT SIGTERM SIGTERM
+
+led_alarm_flash 1>/dev/null 2>/dev/null
+
+STATUS=
+
+T1=$(utime)
+
+pv="pv -B1M $BYTES_"
+
+#echo "[i] $pv">&2
+
+echo $$ > $LED_BLOCKED
+
+[ "$NOOP" ] || \
+case "$SRC" in
+    *.img.gz)
+    pigz -dc < $SRC | $pv > $DST
+    ;;
+    *.xz)
+    pixz -dc < $SRC 2>/dev/null | $pv > $DST
+    ;;
+    *.img.zstd|*.img.zst)
+#   pzstd -p3 -kdc $SRC 2>/dev/null | pv -S -s $BYTES > $DST
+    zstd -qdc < $SRC 2>/dev/null | $pv > $DST
+    ;;
+    *.zip)
+    unzip -p "$SRC" "*.img" | $pv > $DST
+    ;;
+esac
+
+STATUS=$?
+rm $LED_BLOCKED
+
+echo "[i] wait sync">&2
+sync
+
+[ "$NOOP" ] && sleep 1
+
+case $STATUS in
+    0)
+# only if OK
+[ "$IMAGE_RESIZE" ] && {
+    MAX=1 mmc_optimize
+#    STATUS=$?
+}
+    ;;
+    *)
+# skip for errors
+    ;;
+esac
+
+
+case $STATUS in
+    0)
+    STATUS_=OK
+    led_alarm_done 1>/dev/null 2>/dev/null
+	echo 0 > "$AP".ok
+    ;;
+    *)
+    STATUS_=FAIL
+    led_alarm_error 1>/dev/null 2>/dev/null
+	echo $STATUS > "$AP".err
+    ;;
+esac
+
+echo 0 > "$AP"
+
+# update parts
+
+## need remake parts update
+## printf "w\nq\n" | fdisk $DST  1>/dev/null 2>/dev/null
+
+[ "" ] && {
+    resize_last_part $DST check && {
+#    echo "[i] ask for resize last partition for $DST">&2
+#    uyes "maximize partitions size?" && {
+	resize_last_part $DST
+#    }
+    }
+}
+
+## fix gpt images
+#gpt_fix
+
+T2=$(utime)
+TD=$((T2-T1))
+
+[ "$SPLASH" ] && {
+    dialog  \
+    --title "Image Write COMPLETE" \
+    --colors \
+    --no-ok \
+    --no-collapse \
+    --no-cancel \
+    $timeout \
+    --msgbox "
+location : \Z4$IMAGE_DIR\Zn
+$FILL
+\Z5$IMAGE_NAME\Zn
+$FILL
+date     : \Z6$IDATE\Zn
+packed   < \Z6$SIZEH\Zn - $SIZEF
+unpacked > \Z6$(humanize $BYTES)\Zn - $BYTES
+         > \Z6$WRITE_H\Zn - $BYTES_B
+$FILL
+duration : $TD
+status   : $STATUS_ ($STATUS)
+
+" \
+0 0
+
+#[ "$BOOTED" ] || \
+BOOTED=$(kbi bootmode 2>/dev/null)
+
+# toggle kbi boot mode
+[ "$BOOTED" = "spi" ] && \
+    kbi bootmode mmc 1>/dev/null 2>&1
+
+exit $STATUS
+}
+
+echo "[i] write to $STORAGE_TYPE done ! duration: $TD || status: $STATUS_ $STATUS">&2
+
+exit $STATUS
+
+#dd if=$SRC bs=4096 | gzip -dc | pv -s $SIZEB > $DST

@@ -1,0 +1,8 @@
+#!/bin/sh
+NAME=$(basename "$0")
+MSG="Disabled on Nebula Capsule II (D2421) for anti-brick safety ($NAME)."
+echo "[BLOCKED] $MSG" >&2
+if [ -t 1 ] && [ -x /usr/bin/dialog ]; then
+    dialog --title "D2421 Safety Guard" --msgbox "$MSG" 6 62
+fi
+exit 1

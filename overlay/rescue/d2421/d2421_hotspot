@@ -1,0 +1,351 @@
+#!/bin/sh
+# D2421 (AP6255 / BCM43455) OOWOW Hotspot manager (v9)
+# - Runs hostapd at maximum verbosity (-dd, logger_level=0 -> syslog + /tmp/hostapd_*.log)
+# - Tries wlan1 virtual AP first, auto-falls back to direct wlan0 AP if needed
+# - Saves hotspot diagnostic report to dumps partition (<dumps>/Logs/d2421_hotspot.log, 16MB cap)
+
+TITLE=hotspot
+HS_DIR=/tmp/hotspot
+mkdir -p "$HS_DIR"
+FLAG=$HS_DIR/mode
+DEVFILE=$HS_DIR/dev
+HLOG=/tmp/d2421_hotspot.log
+
+AP_IP=172.23.0.1
+AP_IP0=172.23.0.100
+AP_IP1=172.23.0.200
+
+HOSTNAME=$(hostname)
+
+log() {
+    printf '[%s] %s\n' "$(cut -d' ' -f1 /proc/uptime)" "$*" >> "$HLOG"
+    logger -t d2421_hotspot "$*"
+}
+
+flush_hotspot_log() {
+    {
+        echo ""
+        echo "=== /tmp/hostapd.conf ==="
+        cat /tmp/hostapd.conf 2>&1
+        echo ""
+        echo "=== /tmp/hostapd_wlan1.log (last 200 lines) ==="
+        tail -n 200 /tmp/hostapd_wlan1.log 2>&1
+        echo ""
+        echo "=== /tmp/hostapd_wlan0.log (last 200 lines) ==="
+        tail -n 200 /tmp/hostapd_wlan0.log 2>&1
+        echo ""
+        echo "=== iw dev ==="
+        iw dev 2>&1
+        echo ""
+        echo "=== ip addr ==="
+        ip addr 2>&1
+        echo ""
+        echo "=== ps (wifi/hostapd/dnsmasq/wpa) ==="
+        ps w 2>&1 | grep -E "hostapd|dnsmasq|wpa_|wifi|hotspot" | grep -v grep
+    } >> "$HLOG"
+
+    DUMPS_MNT=$(d2421_ensure_dumps --path-only 2>/dev/null)
+    if [ -n "$DUMPS_MNT" ] && [ -d "$DUMPS_MNT" ]; then
+        mkdir -p "$DUMPS_MNT/Logs"
+        OUT="$DUMPS_MNT/Logs/d2421_hotspot.log"
+        cat "$HLOG" >> "$OUT" 2>/dev/null
+        SZ=$(wc -c < "$OUT" 2>/dev/null || echo 0)
+        if [ "$SZ" -gt 16777216 ]; then
+            tail -c 12582912 "$OUT" > "$OUT.trim" 2>/dev/null && mv -f "$OUT.trim" "$OUT"
+        fi
+        sync
+    fi
+}
+
+stop_ap_daemons() {
+    pkill -f "hostapd_cli" 2>/dev/null
+    pkill -f "hostapd " 2>/dev/null
+    pkill -f "dnsmasq -p0" 2>/dev/null
+    sleep 1
+    pkill -9 -f "hostapd " 2>/dev/null
+}
+
+write_hostapd_conf() {
+    local dev="$1"
+    local ssid="$2"
+    local pass="$3"
+    local tpl=/etc/hostapd.conf.2g.d2421
+    [ -s "$tpl" ] || tpl=/etc/hostapd.conf.2g.vim1
+    [ -s "$tpl" ] || tpl=/etc/hostapd.conf.2g
+    egrep -v "^(ssid=|wpa_passphrase=|interface=|bridge=)" "$tpl" > /tmp/hostapd.conf
+    {
+        echo "interface=$dev"
+        echo "ssid=$ssid"
+        if [ -n "$pass" ] && [ "$pass" != "-" ] && [ "$pass" != "no" ]; then
+            echo "wpa_passphrase=$pass"
+        fi
+    } >> /tmp/hostapd.conf
+}
+
+try_start_hostapd() {
+    local dev="$1"
+    local ssid="$2"
+    local pass="$3"
+    local logf="/tmp/hostapd_${dev}.log"
+    local pidf="/tmp/hostapd.${dev}.pid"
+
+    rm -f "$logf" "$pidf"
+    mkdir -p /var/run/hostapd
+    write_hostapd_conf "$dev" "$ssid" "$pass"
+
+    log "Bringing up $dev ($AP_IP) and starting hostapd -dd"
+    ifconfig "$dev" "$AP_IP" netmask 255.255.255.0 up >> "$HLOG" 2>&1
+    iw "$dev" set power_save off >> "$HLOG" 2>&1
+
+    hostapd -dd -t -i "$dev" -P "$pidf" /tmp/hostapd.conf >> "$logf" 2>&1 < /dev/null &
+    local hpid=$!
+    log "hostapd launched on $dev (pid=$hpid)"
+
+    local n=0
+    while [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+        if grep -q "AP-ENABLED" "$logf" 2>/dev/null; then
+            if kill -0 "$hpid" 2>/dev/null; then
+                log "SUCCESS: hostapd on $dev reached AP-ENABLED (pid=$hpid, t=${n}s)"
+                return 0
+            fi
+        fi
+        if ! kill -0 "$hpid" 2>/dev/null; then
+            wait "$hpid"
+            log "FAIL: hostapd on $dev exited early (rc=$?, t=${n}s)"
+            return 1
+        fi
+    done
+
+    log "FAIL: hostapd on $dev timed out waiting for AP-ENABLED"
+    kill "$hpid" 2>/dev/null
+    sleep 1
+    kill -9 "$hpid" 2>/dev/null
+    return 1
+}
+
+off() {
+    local cur_dev
+    cur_dev=$(cat "$DEVFILE" 2>/dev/null)
+    [ -n "$cur_dev" ] || cur_dev=wlan1
+    echo "$TITLE off $cur_dev" > /dev/kmsg
+    echo "" > /tmp/keys.d/KEY_POWER
+    rm -rf "$HS_DIR"/*
+    rm -rf /tmp/net/ap
+    rm -rf /tmp/hosts/wifi
+
+    [ "$NO_STATUS" ] || {
+        sys_status_message "Hotspot: deactivate..."
+        led_alarm_default 2>/dev/null
+    }
+
+    stop_ap_daemons
+    ip addr flush dev "$cur_dev" >/dev/null 2>&1
+    ifconfig "$cur_dev" down >/dev/null 2>&1
+
+    if [ "$cur_dev" = "wlan1" ]; then
+        iw dev wlan1 del >/dev/null 2>&1
+    else
+        iw dev wlan0 set type managed >/dev/null 2>&1
+        iptables -D INPUT -i wlan0 -j HOTSPOT >/dev/null 2>&1
+    fi
+
+    pkill -HUP -f /usr/sbin/dnsmasq 2>/dev/null
+    /etc/init.d/oowow reload >/dev/null 2>&1
+
+    [ "$NO_STATUS" ] || {
+        sys_status_message "Hotspot: was disabled"
+    }
+}
+
+on() {
+    echo "$TITLE on (D2421)" > /dev/kmsg
+    : > "$HLOG"
+    log "=== D2421 HOTSPOT START uptime=$(cat /proc/uptime) ==="
+    log "BOARD=$(board_name) HOSTNAME=$HOSTNAME"
+
+    wifi_clients_off >> "$HLOG" 2>&1
+    stop_ap_daemons
+    rm -f /var/run/dhcpd.wlan*.leases /tmp/hostapd_wlan1.log /tmp/hostapd_wlan0.log
+
+    if [ ! -d /sys/class/net/wlan0 ]; then
+        log "wlan0 absent -> running wifi.on"
+        wifi.on >> "$HLOG" 2>&1
+        local t=0
+        while [ ! -d /sys/class/net/wlan0 ] && [ "$t" -lt 6 ]; do
+            sleep 1
+            t=$((t + 1))
+        done
+    fi
+
+    if [ ! -d /sys/class/net/wlan0 ]; then
+        log "FATAL: wlan0 did not appear"
+        sys_status_message "Hotspot FAILED: wlan0 not found"
+        flush_hotspot_log
+        return 1
+    fi
+
+    SSID=${SSID:-$HOSTNAME}
+    PASSWORD=${PASSWORD:-$(host_pass)}
+    echo "$SSID" > "$HS_DIR/ssid"
+    echo "$PASSWORD" > "$HS_DIR/pass"
+    sys_status_message "Hotspot: starting $SSID ($PASSWORD)..."
+
+    AP_DEV=""
+
+    # Attempt 1: virtual wlan1 (__ap)
+    log "--- ATTEMPT 1: virtual wlan1 (__ap) ---"
+    iw dev wlan1 del >/dev/null 2>&1
+    ip link set wlan0 up >> "$HLOG" 2>&1
+    iw wlan0 set power_save off >> "$HLOG" 2>&1
+    iw phy phy0 interface add wlan1 type __ap >> "$HLOG" 2>&1
+    rc_add=$?
+    log "iw phy phy0 interface add wlan1 type __ap rc=$rc_add"
+    if [ "$rc_add" -eq 0 ] && [ -d /sys/class/net/wlan1 ]; then
+        if try_start_hostapd wlan1 "$SSID" "$PASSWORD"; then
+            AP_DEV="wlan1"
+        else
+            log "Attempt 1 (wlan1) failed -> cleaning up wlan1"
+            stop_ap_daemons
+            iw dev wlan1 del >> "$HLOG" 2>&1
+        fi
+    fi
+
+    # Attempt 2: automatic fallback to direct primary wlan0 AP
+    if [ -z "$AP_DEV" ]; then
+        log "--- ATTEMPT 2: direct primary wlan0 AP ---"
+        iw dev wlan1 del >/dev/null 2>&1
+        ip addr flush dev wlan0 >> "$HLOG" 2>&1
+        ip link set wlan0 down >> "$HLOG" 2>&1
+        iw dev wlan0 set type __ap >> "$HLOG" 2>&1
+        log "iw dev wlan0 set type __ap rc=$?"
+        if try_start_hostapd wlan0 "$SSID" "$PASSWORD"; then
+            AP_DEV="wlan0"
+        fi
+    fi
+
+    if [ -z "$AP_DEV" ]; then
+        log "FATAL: both wlan1 and wlan0 AP attempts failed!"
+        rm -f "$FLAG" "$DEVFILE"
+        stop_ap_daemons
+        ip link set wlan0 down >> "$HLOG" 2>&1
+        iw dev wlan0 set type managed >> "$HLOG" 2>&1
+        sys_status_message "Hotspot FAILED - see dumps/Logs"
+        flush_hotspot_log
+        return 1
+    fi
+
+    ifconfig "$AP_DEV" "$AP_IP" netmask 255.255.255.0 up >> "$HLOG" 2>&1
+    iw "$AP_DEV" set power_save off >> "$HLOG" 2>&1
+
+    mkdir -p /tmp/hosts /tmp/net/ap
+    : > /tmp/hosts/wifi
+    for h in "$HOSTNAME" "$HOSTNAME.lan" "$HOSTNAME.oowow" "$HOSTNAME.wow" oo.wow o.owow oowow; do
+        echo "$AP_IP $h" >> /tmp/hosts/wifi
+    done
+
+    DEV="$AP_DEV" IP="$AP_IP" IP0="$AP_IP0" IP1="$AP_IP1" GW="$AP_IP" DNS="$AP_IP" dhcp_server >> "$HLOG" 2>&1
+    hostapd_cli -i "$AP_DEV" -B -a /opt/hostapd_script >> "$HLOG" 2>&1
+    nat_eth start >/dev/null 2>&1
+
+    if iptables -L HOTSPOT >/dev/null 2>&1; then
+        if [ "$AP_DEV" != "wlan1" ]; then
+            iptables -C INPUT -i "$AP_DEV" -j HOTSPOT 2>/dev/null || \
+                iptables -I INPUT -i "$AP_DEV" -j HOTSPOT
+        fi
+        iptables -F HOTSPOT
+        iptables -I HOTSPOT -j DROP
+        iptables -I HOTSPOT -p icmp -j ACCEPT
+        iptables -I HOTSPOT -p udp -j ACCEPT
+        iptables -F HOTSPFW
+        iptables -I HOTSPFW -o "$AP_DEV" -j ACCEPT
+    fi
+
+    echo ON > "$FLAG"
+    echo "$AP_DEV" > "$DEVFILE"
+    echo "hotspot accept" > /tmp/keys.d/KEY_POWER
+
+    pkill -HUP -f /usr/sbin/dnsmasq 2>/dev/null
+    /etc/init.d/umdns restart >/dev/null 2>&1
+
+    sys_status_message "Hotspot [$AP_DEV]: $SSID : $PASSWORD ($AP_IP)"
+    log "=== HOTSPOT READY on $AP_DEV ($AP_IP) SSID=$SSID ==="
+    flush_hotspot_log
+    return 0
+}
+
+case "$1" in
+    re*) rm -rf "$HS_DIR"/* ;;
+esac
+
+case "$1" in
+    accept)
+        WAIT=${2-$(cat "$HS_DIR/wait" 2>/dev/null)}
+        [ -n "$WAIT" ] || exit 0
+        AP_DEV=$(cat "$DEVFILE" 2>/dev/null)
+        [ -n "$AP_DEV" ] || AP_DEV=wlan1
+        echo "$TITLE accept $WAIT on $AP_DEV" > /dev/kmsg
+        sys_status_message "Hotspot WebAccess http://$(ipaddr "$AP_DEV") http://oowow <$WAIT"
+        if iptables -L HOTSPOT >/dev/null 2>&1; then
+            iptables -C HOTSPOT -m mac --mac-source "$WAIT" -j ACCEPT 2>/dev/null || \
+                iptables -I HOTSPOT -m mac --mac-source "$WAIT" -j ACCEPT
+            iptables -C HOTSPFW -m mac --mac-source "$WAIT" -j ACCEPT 2>/dev/null || \
+                iptables -I HOTSPFW -m mac --mac-source "$WAIT" -j ACCEPT
+        fi
+        [ -s "$HS_DIR/wait" ] && mv "$HS_DIR/wait" "$HS_DIR/client"
+        /etc/init.d/umdns restart >/dev/null 2>&1
+        exit 0
+        ;;
+    freq) echo 2.4G; exit 0 ;;
+    set-freq)
+        dialog --msgbox "AP6255 Hotspot uses 2.4GHz (channel 6)." 5 45
+        exit 0
+        ;;
+    state)
+        if [ -e "$FLAG" ]; then
+            if [ "$DETAILED" ]; then
+                [ -s "$HS_DIR/wait" ] && echo "Client wait confirm" && exit 0
+                [ -s "$HS_DIR/client" ] && echo "Client active" && exit 0
+                [ -s "$HS_DIR/away" ] && echo "Client disconnected" && exit 0
+                echo "Enabled ($(cat "$DEVFILE" 2>/dev/null || echo wlan1)) wait client" && exit 0
+            fi
+            echo Enabled; exit 0
+        fi
+        echo Disabled; exit 0
+        ;;
+    act)
+        [ -e "$FLAG" ] && echo Disable && exit 0
+        echo Enable; exit 0
+        ;;
+    on|E*|e*|re*)
+        [ -e "$FLAG" ] && exit 0
+        if [ "$GUI" ]; then
+            . /opt/progress1
+            on 1>/dev/null 2>&1 &
+            progress1
+        else
+            on
+        fi
+        exit 0
+        ;;
+    off|D*|d*)
+        [ -e "$FLAG" ] || exit 1
+        if [ "$GUI" ]; then
+            . /opt/progress1
+            off 1>/dev/null 2>&1 &
+            progress1
+        else
+            off
+        fi
+        exit 0
+        ;;
+    toggle)
+        [ -e "$FLAG" ] && off || on
+        exit 0
+        ;;
+    *)
+        echo "Usage: hotspot [on|off|toggle|state|act|accept]"
+        exit 0
+        ;;
+esac

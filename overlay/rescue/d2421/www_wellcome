@@ -1,0 +1,25 @@
+#!/bin/sh
+# Nebula Capsule II (D2421/DM8261) Web UI Welcome Page
+P=${SCRIPT_FILENAME%/*}
+. $P/_html.inc
+
+MODEL=$(cat /sys/firmware/devicetree/base/model 2>/dev/null)
+[ -n "$MODEL" ] || MODEL="Nebula Capsule II (D2421/DM8261)"
+TITLE="Welcome to $MODEL"
+
+CONTENT="
+<h2>Device Information</h2>
+<table>
+<tr><td class=r>Device Model: <td><b>$MODEL</b>
+<tr><td class=r>Board ID: <td><b>$BOARD</b>
+<tr><td class=r>Specs: <td><b>$(board_idn 2>/dev/null)</b>
+<tr><td class=r>CPU Serial: <td><b>$(serial_id 2>/dev/null)</b>
+<tr><td class=r>Network Name: <td><b>$HOST</b> ($HOST.local)
+<tr><td class=r>Log Mode: <td><b>$(d2421_log_ctl status 2>/dev/null)</b> (at dumps/Logs/)
+</table>
+
+<h2>Safety Notice</h2>
+<p>This OOWOW rescue image is customized for <b>$MODEL</b>. VIM1-only and brick-risk flashing menus have been disabled. Only restore local backups created from this device.</p>
+"
+
+. $P/tpl/default.tpl

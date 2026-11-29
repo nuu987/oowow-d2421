@@ -1,0 +1,228 @@
+#!/bin/bash
+
+## hyphop ##
+
+#= user menu generator
+
+MPATH=/opt/menu
+
+TITLE_UPCASE=Y
+#MENU_ADD_PREFIX=Y
+
+# profiles
+. /etc/profile.d/00-ld_path.sh
+
+export PATH="/opt:/tmp/opt:/usr/sbin:/usr/bin:/sbin:/bin"
+export HOME="/root"
+
+. /opt/lang.lib
+
+[ "$DIALOGRC" ] || {
+
+TTY=$(tty)
+
+case $TTY in
+    /dev/ttyAML?|/dev/ttyS?|/dev/ttyFIQ0)
+    export DIALOGRC=/etc/dialog.nocolor
+    ;;
+    /dev/pts*)
+    export DIALOGRC=/etc/dialog
+    ;;
+    *) # /dev/tty0
+    /opt/colors
+    # dialog colors variant
+    export DIALOGRC=/etc/dialog
+    ;;
+esac
+
+}
+
+#export DIALOGOPTS=--ascii-lines
+
+case $1 in
+    --back)
+    shift
+    ;;
+    --noloop)
+    NOLOOP=1
+    shift
+    ;;
+esac
+
+export DIALOGOPTS="$DIALOGOPTS --ok-label \"$LNG_BTN_OK\""
+
+#DEF="--colors"
+
+BOARD=${BOARD-$(board_name)}
+
+while [ "1" ] ; do
+
+console_font_load >/dev/null 2>&1
+
+#. /opt/sys_status update >/dev/null
+
+[ "$NO_UPDATE" ] || \
+update -r --gui
+
+# select menu
+
+menu_txt=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+
+[ "$menu_txt" ] || menu_txt="$LNG_STR_DEFAULT"
+
+for s in -$BOARD ""; do
+    if [ -f "$MPATH/$menu_txt$s" ]; then
+	menu_txt="$MPATH/$menu_txt$s"
+	break
+    elif [ -f "$menu_txt$s" ]; then
+	menu_txt="$menu_txt$s"
+	break
+    fi
+done
+
+menu_sel=/tmp/menu.sel
+
+menu_cmd=
+
+L=1
+S=0
+
+menu_items=/tmp/menu.items
+
+truncate -s0 $menu_items
+
+while read l ; do
+
+    [ "$l" ] || continue
+    k="${l:0:2}"
+    case $k in
+	\#=*)
+	TITLE=$(echo ${l#\#=})
+	continue
+	;;
+	\#*)
+	continue
+	;;
+	-?|+?|\*?)
+	k=$(printf %x $L)
+	;;
+    esac
+
+    cmnt="${l#*#}"	# comment
+    l="${l%#*}"		# remove comment 
+    m="${l#* }"
+    m="${m%|*}"
+    m="${m% *}"
+    c="${l#*|}"
+    c="${c# }"
+
+#    cmode=${c:0:1}
+    eval "cmd_$k=\"$c\""
+#    echo "[i] $c ### $cmnt">&2
+    menu_cmd="$menu_cmd \"$k\" \"$m\""
+    echo "\"$k\" \"$m\"" >> $menu_items
+    L=$((L+1))
+    [ ${#m} -gt $S ] && S=${#m}
+
+done < $menu_txt
+
+M="$(basename $menu_txt)"
+
+case "$M" in
+    default)
+    M="$LNG_MAIN_MENU"
+    TITLE="$LNG_SYSNAME $M"
+    NO_BACK=1
+esac
+
+if [ "$MENU_ADD_PREFIX" ]; then
+TITLE=${TITLE-"$LNG_SYSNAME $M"}
+else
+TITLE=${TITLE-"$M"}
+fi
+
+[ "$TITLE_UPCASE" ] && \
+    TITLE=`echo ${TITLE:0:1} | tr  '[a-z]' '[A-Z]'`${TITLE:1}
+
+[ "$HELP_ENABLED" ] && \
+[ -s "$menu_txt.help" ] && \
+    ADD_="--hfile \"$menu_txt.help\" --hline \"$LNG_F1_HELP\""
+
+[ "$NO_BACK" ] && \
+    ADD_="$ADD_ --no-cancel"
+
+#    --no-collapse --no-nl-expand \
+
+menu_cmd="dialog $DEF $ADD_ \
+    --title \"$TITLE2\" \
+    --cancel-label \"$LNG_BTN_BACK\" \
+    --menu \"$TITLE\" 0 0 0 $menu_cmd"
+
+#[ "" ] && {
+OK=1
+[ "$TEST" ] && {
+echo $menu_cmd
+exit 0
+}
+eval $menu_cmd 2>$menu_sel
+#eval "$menu_cmd" 2>$menu_sel
+r_=$?
+
+grep -q "${menu_txt##*/}" /tmp/umenu.restart 1>/dev/null 2>/dev/null && {
+    continue
+}
+
+[ "$r_" = 0 ] || exit $r_
+
+tag="$(cat $menu_sel)"
+
+     [ "${#tag}" = 0 ] && exit 0
+     [ "${#tag}" -gt 2 ] && {
+     OK=
+     echo "[e] $0 error $? // ${#tag} -- $tag">&2
+     sleep 1
+     }
+#     [ "1" ] && {
+#     echo "[w] $0 error $? // ${#tag} -- $tag">&2
+#     sleep 1
+#     }
+
+DEF="$DEF --default-item $tag"
+
+[ "$OK" ] || {
+    exit 1
+}
+
+[ "$OK" ] && {
+#   eval "echo \$cmd_$tag">&2
+
+    cmd=
+    c=
+    eval "cmd=\"\$cmd_$tag\"" >/dev/null 2>/dev/null
+    cmd_mode="${cmd:0:1}"
+
+    case "$cmd_mode" in
+    !)
+    cmd=${cmd:1:-1}
+    $cmd 1>/dev/null 2>/dev/null
+    ;;
+    *)
+
+    eval $cmd
+    ;;
+    esac
+
+    #eval "\$cmd_$tag"
+
+}
+
+#}
+
+[ "$NOLOOP" ] && break
+
+sleep 0.1 1>/dev/null 2>/dev/null || sleep 1
+
+done
+
+#/bin/sh --login
+

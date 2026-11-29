@@ -1,0 +1,10 @@
+#=Advanced (D2421)
++ Back | exit 1
++ Internal eMMC storage | umenu emmc
++ Switch DISK / RAM Storage | store switch ; store_part_mount --splash
++ Mount   dumps storage USB | store_part_mount -usb --splash
++ Unmount dumps storage USB | store_part_umount --splash
++ Format OOWOW storage USB  | store_part_add -usb --force --splash
++ Format USB user storage disk | format_usb_storage
++ USB Check Info | usb_info
+# END

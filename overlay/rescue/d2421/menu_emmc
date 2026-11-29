@@ -1,0 +1,4 @@
+#=Internal eMMC storage (D2421 Safe)
++ Back | exit 1
++ Print eMMC partitions | TITLE=eMMC_partitions ushow d2421_emmc_parts
+# END

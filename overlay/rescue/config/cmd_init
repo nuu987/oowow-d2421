@@ -1,0 +1,159 @@
+#!/bin/sh
+# D2421 Nebula Capsule II (DM8261) v12 preinit hook (NO single quotes for krescue.configs!)
+
+# 1. Disable Khadas-specific I2C 0x18 fan probe and OTG peripheral RNDIS
+printf "#!/bin/sh\nexit 0\n" > /opt/fan
+chmod +x /opt/fan
+printf "#!/bin/sh\nexit 0\n" > /opt/usb_otg_rndis
+chmod +x /opt/usb_otg_rndis
+
+# 2. Copy all D2421 assets, identity files, hardened menus, and logger scripts from USB into RAM
+DEV=$(blkid -o device -t LABEL=rescue 2>/dev/null | head -n 1)
+if [ -b "$DEV" ]; then
+    mkdir -p /tmp/d2421_usb
+    if mount -o ro "$DEV" /tmp/d2421_usb 2>/dev/null; then
+        SRC=/tmp/d2421_usb/rescue/d2421
+        CFG=/tmp/d2421_usb/rescue/config
+
+        # Core font, IR keymap, VPU hardware scaler
+        cp -f "$SRC/font_11x22.psf" /tmp/d2421_font.psf 2>/dev/null
+        cp -f "$SRC/d2421_ir.toml" /etc/d2421_ir.toml 2>/dev/null
+        if [ -f "$SRC/vpu_scale" ]; then
+            cp -f "$SRC/vpu_scale" /tmp/vpu_scale
+            chmod +x /tmp/vpu_scale
+        fi
+
+        # Unified device identity (Nebula Capsule II (D2421/DM8261) / D2421)
+        for f in board_name board_id board_id1 devinfo2; do
+            if [ -f "$SRC/$f" ]; then
+                cp -f "$SRC/$f" "/opt/$f"
+                chmod +x "/opt/$f"
+            fi
+        done
+        [ -f "$SRC/banner.mod" ] && cp -f "$SRC/banner.mod" /etc/banner.mod
+        if [ -f "$SRC/www_wellcome" ]; then
+            cp -f "$SRC/www_wellcome" /www/x/wellcome
+            chmod +x /www/x/wellcome
+        fi
+        if [ -f "$SRC/www_status" ]; then
+            cp -f "$SRC/www_status" /www/x/status
+            chmod +x /www/x/status
+        fi
+
+        # Patched tools: eMMC MPT printer, 64-bit aml_partitions, local-only image_write2emmc,
+        # max-verbose wifi.client & dhcp_server, AP6255 hotspot, dumps helper & continuous logger
+        for f in umenu firewall net_status d2421_emmc_parts aml_partitions image_write2emmc wifi.client wifi_client wifi.auto wifi.gui.connect dhcp_server d2421_ensure_dumps d2421_log_ctl d2421_logger d2421_blocked; do
+            if [ -f "$SRC/$f" ]; then
+                cp -f "$SRC/$f" "/opt/$f"
+                chmod +x "/opt/$f"
+            fi
+        done
+        if [ -f "$SRC/d2421_hotspot" ]; then
+            cp -f "$SRC/d2421_hotspot" /opt/hotspot
+            chmod +x /opt/hotspot
+        fi
+        if [ -f "$SRC/hostapd.conf.2g" ]; then
+            cp -f "$SRC/hostapd.conf.2g" /etc/hostapd.conf.2g.d2421
+            cp -f "$SRC/hostapd.conf.2g" /etc/hostapd.conf.2g.vim1
+        fi
+
+        # Safety-hardened menus (install to base /opt/menu/<m> so default keeps NO_BACK=1)
+        for m in default network system log_cfg advanced emmc; do
+            if [ -f "$SRC/menu_$m" ]; then
+                cp -f "$SRC/menu_$m" "/opt/menu/$m"
+            fi
+        done
+
+        # Defense-in-depth safety locks on dangerous / VIM1-only backend scripts
+        if [ -f "$SRC/d2421_update_stub" ]; then
+            cp -f "$SRC/d2421_update_stub" /opt/update
+            chmod +x /opt/update
+        fi
+        if [ -f "$SRC/d2421_noop_ok" ]; then
+            cp -f "$SRC/d2421_noop_ok" /opt/mega_images_get
+            cp -f "$SRC/d2421_noop_ok" /opt/images_add
+            chmod +x /opt/mega_images_get /opt/images_add
+        fi
+        if [ -x /opt/d2421_blocked ]; then
+            for blk in update_mcu mcu_flash reset_to_default spi_umenu spi_activate spi_erase spi_clean spi_update_uboot update_spi_user mmc_update_uboot mmc_bootpart_clean boot_image_uboot_copy_to_emmc envmmc envspi kbi_umenu scripts wizard disk_check mmc_erase mmc_erase_hw mmc_boot_erase mmc_optimize; do
+                cp -f /opt/d2421_blocked "/opt/$blk"
+                chmod +x "/opt/$blk"
+            done
+        fi
+
+        # Load persistent log frequency (default realtime)
+        if [ -s "$CFG/log_interval" ]; then
+            cp -f "$CFG/log_interval" /tmp/d2421_log_interval
+        else
+            echo "realtime" > /tmp/d2421_log_interval
+        fi
+
+        # Load Easy Wi-Fi config (.txt ignored by krescue.configs eval -> safe for quotes/spaces/CRLF)
+        if [ -s "$CFG/easy_wifi.txt" ]; then
+            cp -f "$CFG/easy_wifi.txt" /tmp/d2421_easy_wifi.conf
+        fi
+
+        umount /tmp/d2421_usb 2>/dev/null
+    fi
+fi
+
+# 3. Refresh hostname (d2421-<5-char-chip-id>) & expand logd syslog buffer to 1024 KB
+rm -f /tmp/hostname.fix
+NEW_HOST=$(/opt/host_name 2>/dev/null)
+[ -n "$NEW_HOST" ] || NEW_HOST=d2421
+echo "$NEW_HOST" > /tmp/hostname.fix
+echo "$NEW_HOST" > /proc/sys/kernel/hostname
+echo "D2421" > /tmp/board.name
+sed -i "s/option hostname .*/option hostname "$NEW_HOST"/" /etc/config/system 2>/dev/null
+sed -i "s/option log_size .*/option log_size "1024"/" /etc/config/system 2>/dev/null
+
+# 4. Apply GLOBAL S905X VPU hardware overscan scaling (1280x720 -> 1224x688 @ +28,+16)
+if [ -x /tmp/vpu_scale ]; then
+    /tmp/vpu_scale > /tmp/vpu_scale_1.bin 2>/tmp/vpu_scale_1.err
+fi
+
+# 5. Override /opt/console_font_load (atomic once-only lock + re-verify VPU scaler)
+cat <<EOF > /opt/console_font_load
+#!/bin/sh
+mkdir /tmp/font_lock 2>/dev/null || exit 0
+if [ -s /tmp/d2421_font.psf ]; then
+    loadfont < /tmp/d2421_font.psf > /tmp/font_load.log 2>&1
+    uptime > /tmp/console_font_loaded
+fi
+[ -x /tmp/vpu_scale ] && /tmp/vpu_scale > /tmp/vpu_scale_2.bin 2>/dev/null
+exit 0
+EOF
+chmod +x /opt/console_font_load
+
+# 6. Instant synchronous IR remote setup (0-second wait!)
+cat <<EOF > /opt/rc_on
+#!/bin/sh
+mkdir /tmp/rc_on_done 2>/dev/null || exit 0
+LOG=/tmp/rc.log
+for m in rc-core ir-nec-decoder meson-ir; do
+    [ -d /sys/module/\$(echo \$m | tr - _) ] || modprobe \$m >>\$LOG 2>&1
+done
+for t in 1 2 3 4 5; do
+    [ -f /sys/class/rc/rc0/protocols ] && break
+    sleep 1
+done
+echo nec > /sys/class/rc/rc0/protocols 2>>\$LOG
+if [ -s /etc/d2421_ir.toml ]; then
+    /usr/bin/ir-keytable -c -w /etc/d2421_ir.toml >>\$LOG 2>&1
+else
+    /usr/bin/ir-keytable -c -w /etc/ir-keytable.conf >>\$LOG 2>&1
+fi
+EOF
+chmod +x /opt/rc_on
+/opt/rc_on >/dev/null 2>&1
+
+# 7. Launch two-stage early-boot blackbox + Realtime logger IMMEDIATELY (zero 6s delay!)
+[ -x /opt/d2421_logger ] && /opt/d2421_logger </dev/null >/dev/null 2>&1 &
+
+# 8. Background: preload AP6255 Wi-Fi modules
+(
+    sleep 4
+    modprobe cfg80211 2>/dev/null
+    modprobe brcmutil 2>/dev/null
+    modprobe brcmfmac 2>/dev/null
+) >/dev/null 2>&1 &

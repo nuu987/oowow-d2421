@@ -1,0 +1,10 @@
+*.img
+*.img.gz
+*.img.xz
+*.img.zst
+release_assets/
+
+**/rescue/config/wifi
+**/d2421_oowow_emmcdump/
+**/logs/
+*.log

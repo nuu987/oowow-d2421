@@ -1,0 +1,138 @@
+#!/bin/sh
+
+## hyphop ## (D2421 v12: post-firewall Easy Wi-Fi auto-start + clean handoff)
+
+#= wifi auto connect
+
+[ "$DEV" ] || \
+    DEV=wlan0
+
+HOTSPOT=/tmp/hotspot/mode
+
+WIFI_CONF=/config/wifi
+WIFI_CONF_TMP=/tmp/config_wifi
+WIFI_ON=
+EXPLICIT_OFF=
+
+WIFI_CLIENT=/tmp/wifi_on
+BOOT_EW_FLAG=/tmp/d2421_easy_wifi_boot_done
+
+maybe_autostart_easy_wifi() {
+    [ -n "$EXPLICIT_OFF" ] && return 1
+    [ -e "$BOOT_EW_FLAG" ] && return 1
+    [ -e /tmp/wifi_client/mode ] && return 1
+    [ -e "$HOTSPOT" ] && return 1
+    [ -x /opt/wifi_client ] || return 1
+    /opt/wifi_client enabled >/dev/null 2>&1 || return 1
+
+    touch "$BOOT_EW_FLAG"
+    rm -rf "$WIFI_CLIENT"
+    logger -t easy_wifi "Boot auto-start scheduled (waiting for firewall + wlan0)"
+    (
+        w=0
+        while [ "$w" -lt 25 ]; do
+            [ -s /tmp/firewall_act ] && [ -d "/sys/class/net/$DEV" ] && break
+            sleep 1
+            w=$((w + 1))
+        done
+        # Let rc.local end & procd init complete settle cleanly
+        sleep 1
+        if [ ! -e "$HOTSPOT" ] && [ ! -e "$WIFI_CLIENT" ] && [ ! -e /tmp/wifi_client/mode ]; then
+            if /opt/wifi_client enabled >/dev/null 2>&1; then
+                logger -t easy_wifi "System & firewall ready (uptime=$(cut -d' ' -f1 /proc/uptime)s) -> starting Easy Wi-Fi"
+                /opt/wifi_client on
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+    return 0
+}
+
+for a in $@; do
+    case $a in
+    --on|En*|en*|on|On)
+
+    [ "$(echo $(grep -v ^\# $WIFI_CONF 2>/dev/null))" ] || {
+	echo "#WIFI_NAME:PASSWORD" > $WIFI_CONF
+	krescue.configs -s 1>/dev/null 2>&1 &
+	continue
+    }
+
+    cat $WIFI_CONF
+
+    grep -q '#DISABLED' /config/wifi && \
+	sed -i s/\#DISABLED// /config/wifi && continue
+
+    ;;
+    --off|Di*|di|off|Off)
+    EXPLICIT_OFF=1
+    grep -q '#DISABLED' $WIFI_CONF 2>/dev/null || {
+	echo "#DISABLED" >> $WIFI_CONF
+	krescue.configs -s 1>/dev/null 2>&1 &
+	continue
+    }
+
+    rm -rf $WIFI_CLIENT
+    ;;
+    *)
+    ;;
+    esac
+done
+
+. /opt/krescue.configs
+
+[ "$config_wifi" ] || {
+    if maybe_autostart_easy_wifi; then
+	exit 0
+    fi
+    wifi.off force 1>/dev/null 2>/dev/null &
+    rm -rf $WIFI_CLIENT
+    exit 0
+}
+
+CW=/etc/wifi.net.conf
+
+cp $CW $CW.bak 2>/dev/null
+
+for s in $config_wifi; do
+    case $s in
+	\#DISABLED*|%DISABLED*)
+	echo "[i] OFF">&2
+	rm $CW* 2>/dev/null
+	if maybe_autostart_easy_wifi; then
+	    exit 0
+	fi
+	wifi.off force 2>/dev/null 1>&2 &
+	wifi_client off 2>/dev/null 1>&2 &
+	rm -rf $WIFI_CLIENT
+	exit 0
+	;;
+	*)
+    esac
+done
+
+# Active normal saved Wi-Fi takes precedence -> cleanly clear any Easy Wi-Fi mode flag
+wifi_client off2 2>/dev/null
+date > $WIFI_CLIENT
+
+[ -s /config/wifi ] || {
+    [ "$config_wifi" ] || exit
+    printf "$config_wifi\n" > /config/wifi
+}
+
+[ -s /config/wifi ] || exit
+
+new=1 wifi.config - < /config/wifi
+
+NEED_RECONFIG=
+
+diff -q $CW $CW.bak 2>/dev/null || NEED_RECONFIG=1
+[ -d "/sys/class/net/$DEV" ]    || NEED_RECONFIG=1
+
+echo "[i] reconfig wifi $DEV : $NEED_RECONFIG">&2
+
+[ "$NEED_RECONFIG" ] && {
+
+    krescue.configs -s 1>/dev/null 2>&1 &
+    wifi_client off2
+    wifi.client
+}

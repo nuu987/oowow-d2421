@@ -1,0 +1,149 @@
+#!/bin/sh
+
+## hyphop ##
+
+#= wifi client
+
+#= USAGE
+
+#  wifi.client [NAME[:PASSW]]+
+
+[ "$1" ] && new=1 DUPS=1 wifi.config "$@"
+
+BOARD=${BOARD-$(board_name)}
+
+case $BOARD in
+    VIM4|Edge2|Edge-2L)
+    ;;
+    *)
+    #wifi_hotspot_off
+    #NO_STATUS=1
+    hotspot off
+    ;;
+esac
+
+. /etc/wifi.ip.conf
+
+OFF=/tmp/wifi.off
+WPA_CONF=/etc/wifi.net.conf
+
+WPA_SCRIPT=${WPA_SCRIPT-/opt/wpa_script}
+DEV=${DEV-wlan0}
+IP1=${IP1-10.20.20.20}
+
+CONF_SSID=$(wifi.config.ssid)
+
+if [ -e /tmp/wifi_client/mode ]; then
+    MSG=`printf "Easy Wi-Fi waiting network: %s" "$CONF_SSID"`
+else
+    MSG=`printf "Wi-Fi waiting network: %s" "$CONF_SSID"`
+fi
+
+[ "$CONF_SSID" ] || MSG="Wi-Fi setup needed"
+
+logger -t wifi "$0 $DEV start"
+
+wifi.kill
+
+rm -f /tmp/wpa_ctrl*
+
+wpid=/tmp/wpa.$DEV.pid
+
+DD=/sys/class/net/$DEV
+
+[ -d "$DD" ] || /opt/wifi.on
+
+for i in 1 2 3 4 5; do
+    [ -d "$DD" ] && break
+    echo "[i] wait $DD">&2
+    sleep 1
+done
+
+[ -d "$DD" ] && {
+    grep "down" $DD/operstate || {
+    echo "[w] up already" >&2
+#    exit 0
+    }
+}
+
+[ -f $WPA_CONF ] || {
+    echo "[w] net config not found at $WPA_CONF" >&2
+    echo "[i] run wifi.config" >&2
+    exit 1
+}
+
+[ -f "$wpid" ] && {
+    read wpid_ < $wpid
+    [ -d /proc/$wpid_ ] && {
+	echo "[i] run already!" >&2 
+#	exit 0
+    }
+}
+
+sys_status_message "$MSG"
+
+[ "$HW" ] && {
+    #ifconfig ${DEV} down
+    echo "ifconfig ${DEV} up set hw $HW"
+    ifconfig ${DEV} hw ether $HW
+}
+
+ifconfig ${DEV} up
+
+[ "$IP1" = "no" ] || {
+	echo ifconfig ${DEV}:1 ${IP1} netmask 255.255.255.0
+	ifconfig ${DEV}:1 ${IP1} netmask 255.255.255.0
+}
+
+ifconfig ${DEV} $ifcfg1
+iwconfig ${DEV} $iwcfg1
+
+#. /sys/class/net/$DEV/device/uevent
+
+VARS=`egrep 'DRIVER|DEVTYPE|PRODUCT' /sys/class/net/$DEV/device/uevent`
+echo $VARS
+eval $VARS
+
+case $DRIVER in
+
+    bcmsdh_sdmmc)
+    wpadrv=nl80211
+#   wpadrv=wext
+    ;;
+    rtl8812au)
+    wpadrv=wext
+    ;;
+    ath10k_pci)
+    wpadrv=wext
+    ;;
+    *)
+    wpadrv=nl80211
+    ;;
+esac
+#wpadrv=wext # R1 fail
+
+echo "# wpa_supplicant -D$wpadrv -B -i$DEV -P$wpid -c$WPA_CONF"
+
+for try in 1 2; do
+
+    wpa_supplicant -dd -t -s -D$wpadrv -B -i$DEV -P$wpid -c$WPA_CONF && break
+
+    echo "# fail save config
+ctrl_interface=/var/run/wpa_supplicant
+update_config=1
+ap_scan=1
+" > $WPA_CONF
+
+done
+
+
+###
+echo "# wpa_cli -i$DEV -B -a $WPA_SCRIPT"
+#wpa_cli -i$DEV -B -a $WPA_SCRIPT
+
+DEV=$DEV WPA_SCRIPT=$WPA_SCRIPT wpa_cli_custom
+
+###
+echo "pkill -f $DEV " >> $OFF
+
+exit 0

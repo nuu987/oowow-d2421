@@ -1,0 +1,7 @@
+# Nebula Capsule II (D2421) Easy Wi-Fi Configuration
+# ENABLED: 1 = auto-start Easy Wi-Fi on boot (default), 0 = disabled on boot
+# Note: Even when ENABLED=0, manually enabling Easy Wi-Fi in menu uses SSID/PASS below.
+# Leave PASS empty for an open (no-password) Wi-Fi network. WPA2 passwords must be 8-63 chars.
+ENABLED=1
+SSID=oowow
+PASS=12345678

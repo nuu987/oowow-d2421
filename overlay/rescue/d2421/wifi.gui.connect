@@ -1,0 +1,323 @@
+#!/bin/sh
+
+## hyphop ##
+
+#= scan wifi select
+
+DEV=${DEV-wlan0}
+
+SETUP=1
+
+. /opt/lang.lib
+. /opt/progress1
+
+[ -d "/sys/class/net/$DEV" ] || IS_OFF=1
+grep -q -e down -e unknown /sys/class/net/$DEV/operstate 2>/dev/null && IS_OFF=1
+
+wifi_status human 1>/dev/null 2>&1
+[ "$?" = 4 ] && IS_OFF=Y
+
+wpa_cli -i $DEV ping 1>/dev/null 2>&1 || IS_OFF=Y
+
+# D2421 v12: If Easy Wi-Fi is actively running wpa_supplicant, allow immediate scanning
+if [ -e /tmp/wifi_client/mode ] && wpa_cli -i "$DEV" ping >/dev/null 2>&1; then
+    IS_OFF=
+fi
+
+[ "$IS_OFF" ] && {
+
+    wifi.state 1>/dev/null 2>&1 || {
+
+    dialog \
+    --title "Notice" \
+    --yes-label "$LNG_BTN_WIFI_ENABLE" \
+    --no-label "$LNG_BTN_CANCEL" \
+    --yesno "Current state: $LNG_WIFI_DISABLED
+for continue scanning Wi-Fi" 7 0
+
+    r_=$?
+
+    case $r_ in
+    0)
+    wifi.auto --on 1>/dev/null 2>/dev/null
+    #exit 0
+    ;;
+    *)
+    exit 1
+    ;;
+    esac
+
+    }
+
+#exit 1
+
+}
+
+T=/tmp/wifi_scan_tmp
+(
+for TRY in 0 1 2 3; do
+
+    for try in 1 2 ; do
+	wpa_cli -i $DEV scan >/dev/null 2>&1 && break
+	wifi.client >/dev/null 2>&1
+    done
+
+    wpa_cli -i $DEV scan_results | grep "\[" > $T
+
+    [ -s $T ] || {
+        sleep 2
+	continue
+    }
+
+    sed s/^........................// $T | sort -n > $T.sorted
+    mv $T $T.raw
+    mv $T.sorted $T
+
+    LINES=$(wc -l < $T)
+    #echo "--$LINES"
+    [ "$LINES" -gt 1 ] && break
+
+done
+)&
+progress1
+
+WPA_CLI_STATUS=
+
+CHK_(){
+WPA_CLI_STATUS=$(wpa_cli_status)
+
+case $WPA_CLI_STATUS in
+    *"- CONNECTED"|*"- COMPLETED")
+    [ "$EXIT_AFTER_CONNECT" ] && exit 0
+    ;;
+esac
+}
+
+F=/tmp/wifi_scan_tmp.dialog
+
+SEP="::"
+S='\'
+
+echo "--column-separator $SEP $S" > $F
+
+#[ "$EXTRA_" ] && {
+#    echo "--extra-button --extra-label \"$EXTRA_\"" >> $F
+#}
+
+# _.oO
+
+CHK_
+
+#TITLE="Select wifi network  // $WPA_CLI_STATUS"
+TITLE="Select Wi-Fi network"
+#TEXT="$LNG_WIFI_SELECT_NOTE"
+#TEXT="Current status: $WPA_CLI_STATUS"
+#TEXT="Current status: $(wifi_status human)"
+TEXT="Status: $(wpa_cli_status)"
+WIDTH=62
+#WIDTH=0
+
+TAB=$'\t'
+
+echo "--ok-label \"$LNG_BTN_CONNECT\" $S" >>$F
+echo "--cancel-label \"$LNG_BTN_BACK\" $S" >>$F
+echo "--help-button --help-label \"$LNG_BTN_WIFI_CENTER\" $S" >> $F
+echo "--extra-button --extra-label \"$LNG_BTN_RESCAN\" $S" >>$F
+echo "--colors --title \"$TITLE\" --menu \"$TEXT\" 0 $WIDTH %%HEIGHT%% $S" >> $F
+
+#printf "" > $F
+
+n=0
+
+truncate -s0 $F.list
+truncate -s0 $F.wpa
+
+while read -r r ; do
+
+#   echo "# $n ++ $r"
+    pre_="${r%%[*}"
+    pre1="${pre_%%-*}"
+    pre2="${pre_##*-}"
+
+    level="${pre2%$TAB}"
+    net_="${r##*]}"
+    net_="${net_#$TAB}"
+
+    [ "$net_" ] || continue
+
+    case "$net_" in
+	\\x*)
+	continue
+	;;
+    esac
+
+    net2=$(printf "%-40s" "$net_")
+    net2=${net2:0:40}
+
+    # no print dup names
+    grep -q -F "$net2::" $F && continue
+
+    echo "$n \"$net2::$level\" $S" >> $F
+
+	case "$r" in
+	*[WPA*)
+	echo wpa >> $F.wpa
+	;;
+	*)
+	echo none >> $F.wpa
+	;;
+	esac
+
+	printf %s "$net_" >> $F.list
+	echo >> $F.list
+	n=$((n+1))
+
+done < $T #| sort
+
+#exit 1
+#cat $F
+
+S=/tmp/wifi_scan_selected
+HEIGHT=0
+[ "$n" -gt 17 ] && HEIGHT=18
+sed -i s/%%HEIGHT%%/$HEIGHT/ $F
+
+dialog --file $F 2>$S
+r_=$?
+
+CHK_
+
+case $r_ in
+    0)
+    ;;
+    3)
+    # rescan
+    exec $0
+    ;;
+    2)
+    # main wifi 
+    exec wifi.gui
+    #
+    # exec wifi.gui.edit
+    ;;
+    *)
+    exit
+    ;;
+esac
+
+n=$(cat $S)
+NET=$(head -n $((n+1)) $F.list | tail -1)
+WPA=$(head -n $((n+1)) $F.wpa | tail -1)
+
+#NET_NAME=${NET##*$TAB}
+
+NET_NAME=${NET}
+
+[ "$SETUP" ] || {
+echo "$NET_NAME" >&2
+exit
+}
+
+#--title "Setup WIFI  // $(wpa_cli_status)" \
+
+
+P_=/tmp/wifi_passwords
+mkdir -p "$P_"
+
+P="$P_/$NET_NAME"
+
+while [ "1" ] ; do
+
+# connect without password
+[ "$WPA" = "none" ] && {
+    r_=0
+    echo > $P
+
+    dialog --title "Notice" --colors --yesno "Connect to non-secure WIFI network
+\Z1$NET_NAME\Zn" 6 60 || {
+	exit 1
+    }
+
+}
+
+# need password
+[ "$WPA" = "none" ] || {
+
+[ "$PASSWORD_SHOW" ] && {
+INPUTTYPE="--inputbox"
+VISIBLE="$LNG_BTN_INVISIBLE_INPUT"
+}
+[ "$PASSWORD_SHOW" ] || {
+INPUTTYPE="--insecure --passwordbox"
+VISIBLE="$LNG_BTN_VISIBLE_INPUT"
+}
+
+PASSWORD=$(cat "$P" 2>/dev/null)
+
+[ "$PASSWORD" ] || {
+
+    . /opt/krescue.configs
+
+    for n in $config_wifi; do
+
+	case $n in
+	    $NET_NAME:*)
+	    n=${n#*:}
+	    PASSWORD=${n%:*}
+	    ;;
+	esac
+
+    done
+
+}
+
+#    --title "Setup Wi-Fi Network // $(NOESC=1 wpa_cli_status)" \
+
+NET_NAME_SAFE=$(printf "$NET_NAME\n")
+# danger truncate unicode
+#NET_NAME_SAFE=${NET_NAME_SAFE:0:15}
+
+dialog \
+    --title "Setup Wi-Fi Network" \
+    --ok-label "$LNG_BTN_CONNECT" \
+    --colors \
+    --max-input 32 \
+    --extra-button \
+    --extra-label "$VISIBLE" \
+    --cancel-label "$LNG_BTN_BACK" \
+    $INPUTTYPE "
+enter password for \Z1$NET_NAME_SAFE\Zn" \
+    9 0 $PASSWORD 2>$P
+
+r_=$?
+
+}
+
+case $r_ in
+    0)
+    #connect
+    (
+    PASSWORD=$(cat "$P" 2>/dev/null)
+    WIFI_CONF=/config/wifi
+    echo "$NET_NAME:$PASSWORD" > $WIFI_CONF
+    wifi.auto
+    ) 1>/dev/null 2>/dev/null
+    ;;
+    2)
+    exec wifi.gui.edit
+    ;;
+    3)
+    if [ "$PASSWORD_SHOW" ] ; then
+	PASSWORD_SHOW=
+    else
+	PASSWORD_SHOW=1
+    fi
+    continue
+    ;;
+    *)
+    exit
+esac
+
+break
+
+done

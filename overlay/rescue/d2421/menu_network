@@ -1,0 +1,10 @@
+#=Network (D2421)
++ Back | exit 1
++ Network Status | net_status > /tmp/net_status ; TITLE=Net_Status H=27 W=40 ushow /tmp/net_status
++ Wi-Fi | umenu wifi
++ HotSpot | umenu hotspot
++ Firewall > $(firewall act) | firewall --gui
++ Edit Network Storage List | samba.gui.edit
++ Unmount Network Storage | umount.samba -d && umsg OK
++ Help | menu_help network
+# END

@@ -1,0 +1,309 @@
+#!/bin/sh
+# D2421 Continuous Max-Verbosity Logger Daemon (v12)
+# - Launched immediately in preinit/cmd_init (t ~ 7.5s, ZERO 6s Wi-Fi delay!)
+# - Ensures `dumps` exFAT partition is auto-created & mounted on first boot
+# - Writes all logs into <dumps>/Logs/ (M:\Logs\ on Windows)
+# - Stage 1 (t ~ 8s): Immediate early-boot black-box dump (early dmesg + preinit logs) + incremental
+#   dmesg bridge until logd is ready -> catches early boot crashes/hangs!
+# - Stage 2 (t ~ 18s): Background one-shot full V12 BOOT SNAPSHOT after Firewall & Wi-Fi finish init
+# - Stage 3: Adaptive continuous flush loop (Default = Realtime via multi-file inotifywait)
+# - Hard 16 MiB (16777216 B) per-file cap with automatic trim keeping newest 12 MiB
+
+PIDF=/tmp/d2421_logger.pid
+MAX_BYTES=16777216
+KEEP_BYTES=12582912
+BUF_FILE=/tmp/d2421_stream.buf
+FEEDER_PID=""
+RELOAD=0
+
+# Singleton guard
+if [ -s "$PIDF" ]; then
+    OLD=$(cat "$PIDF" 2>/dev/null)
+    [ -n "$OLD" ] && [ -d "/proc/$OLD" ] && exit 0
+fi
+echo $$ > "$PIDF"
+
+trap 'RELOAD=1' USR1
+
+trim_file() {
+    local f="$1"
+    [ -f "$f" ] || return 0
+    local sz
+    sz=$(wc -c < "$f" 2>/dev/null || echo 0)
+    if [ "$sz" -gt "$MAX_BYTES" ]; then
+        tail -c "$KEEP_BYTES" "$f" > "${f}.trim" 2>/dev/null && mv -f "${f}.trim" "$f"
+    fi
+}
+
+get_logdir() {
+    local mnt
+    mnt=$(d2421_ensure_dumps --path-only 2>/dev/null)
+    if [ -n "$mnt" ] && [ -d "$mnt" ]; then
+        mkdir -p "$mnt/Logs" 2>/dev/null && echo "$mnt/Logs"
+        return 0
+    fi
+    return 1
+}
+
+write_early_blackbox() {
+    local ld="$1"
+    [ -d "$ld" ] || return 1
+    local ef="$ld/d2421_early_boot.log"
+    {
+        echo "=================================================================="
+        echo "=== D2421 V12 EARLY BLACKBOX uptime=$(cat /proc/uptime) date=$(date) ==="
+        echo "=================================================================="
+        echo "Model   : $(cat /sys/firmware/devicetree/base/model 2>/dev/null)"
+        echo "Board   : $(board_name 2>/dev/null)  Host: $(hostname 2>/dev/null)  LogMode: $(d2421_log_ctl status 2>/dev/null)"
+        echo "Cmdline : $(cat /proc/cmdline 2>/dev/null)"
+        echo ""
+        echo "=== /tmp/overlay_scan.log ==="
+        cat /tmp/overlay_scan.log 2>&1
+        echo ""
+        echo "=== /tmp/configs_load.log ==="
+        cat /tmp/configs_load.log 2>&1
+        echo ""
+        echo "=== /tmp/rc.log ==="
+        cat /tmp/rc.log 2>&1
+        echo ""
+        echo "=== /tmp/vpu_scale_1.err ==="
+        cat /tmp/vpu_scale_1.err 2>&1
+        echo ""
+        echo "=== /tmp/d2421_dumps_create.log ==="
+        cat /tmp/d2421_dumps_create.log 2>&1
+        echo ""
+        echo "=== /proc/mounts (early) ==="
+        cat /proc/mounts 2>&1
+    } >> "$ef" 2>&1
+    trim_file "$ef"
+    sync
+}
+
+write_boot_snapshot() {
+    local ld="$1"
+    [ -d "$ld" ] || return 1
+    local bf="$ld/d2421_boot_info.log"
+    {
+        echo "=================================================================="
+        echo "=== D2421 V12 BOOT SNAPSHOT date=$(date) uptime=$(cat /proc/uptime) ==="
+        echo "=================================================================="
+        echo "Model   : $(cat /sys/firmware/devicetree/base/model 2>/dev/null)"
+        echo "Board   : $(board_name 2>/dev/null)  Specs: $(board_idn 2>/dev/null)"
+        echo "Host    : $(hostname 2>/dev/null)  CPUid: $(serial_id 2>/dev/null)"
+        echo "LogMode : $(d2421_log_ctl status 2>/dev/null)"
+        UDC_LIST=$(ls /sys/class/udc 2>/dev/null | tr "\n" " ")
+        echo "Firewall: $(firewall active 2>/dev/null)  UDC: ${UDC_LIST:-none}  EasyWiFi: boot=$(wifi_client enabled 2>/dev/null) ssid=$(wifi_client ssid 2>/dev/null)"
+        echo "Cmdline : $(cat /proc/cmdline 2>/dev/null)"
+        echo ""
+        echo "=== EMMC PARTITIONS ==="
+        d2421_emmc_parts 2>&1
+        echo ""
+        echo "=== VPU SCALE REGS #1 (preinit) ==="
+        hexdump -C /tmp/vpu_scale_1.bin 2>&1
+        echo "=== VPU SCALE REGS #2 (post-loadfont) ==="
+        hexdump -C /tmp/vpu_scale_2.bin 2>&1
+        echo "=== IR LOG ==="
+        cat /tmp/rc.log 2>&1
+        echo ""
+        echo "=== WIFI PHY & INTERFACES ==="
+        iw dev 2>&1
+        iw list 2>&1
+        echo ""
+        echo "=== IP ADDR & MOUNTS ==="
+        ip addr 2>&1
+        cat /proc/mounts 2>&1
+        echo ""
+        echo "=== EARLY DMESG (0..post-init) ==="
+        dmesg 2>&1
+        echo ""
+        echo "=== /tmp/rescue.log ==="
+        cat /tmp/rescue.log 2>&1
+    } >> "$bf" 2>&1
+    trim_file "$bf"
+    sync
+}
+
+# ---------------------------------------------------------------------------
+# STAGE 1: Fast-acquire `dumps` partition and flush early boot black-box IMMEDIATELY!
+# ---------------------------------------------------------------------------
+MNT=""
+for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    MNT=$(d2421_ensure_dumps 2>/dev/null)
+    [ -n "$MNT" ] && [ -d "$MNT" ] && break
+    usleep 500000 2>/dev/null || sleep 1
+done
+
+LAST_DMESG_LINES=0
+LOGDIR=$(get_logdir)
+if [ -n "$LOGDIR" ]; then
+    write_early_blackbox "$LOGDIR"
+    SYSF="$LOGDIR/d2421_system.log"
+    dmesg > /tmp/d2421_dmesg_early.tmp 2>&1
+    LAST_DMESG_LINES=$(wc -l < /tmp/d2421_dmesg_early.tmp 2>/dev/null || echo 0)
+    {
+        echo ""
+        echo "=================================================================="
+        echo "=== NEW BOOT SESSION (V12): $(date) uptime=$(cat /proc/uptime) mode=$(d2421_log_ctl status) ==="
+        echo "=================================================================="
+        cat /tmp/d2421_dmesg_early.tmp 2>/dev/null
+    } >> "$SYSF" 2>&1
+    rm -f /tmp/d2421_dmesg_early.tmp
+    trim_file "$SYSF"
+    sync
+fi
+
+# ---------------------------------------------------------------------------
+# STAGE 2: Schedule post-init full boot snapshot once Firewall & Wi-Fi are up
+# ---------------------------------------------------------------------------
+(
+    w=0
+    while [ "$w" -lt 15 ]; do
+        [ -s /tmp/firewall_act ] && [ -d /sys/class/net/wlan0 ] && break
+        sleep 1
+        w=$((w + 1))
+    done
+    # Give rc.rescue 1 extra second to settle
+    sleep 1
+    LD2=$(get_logdir)
+    [ -n "$LD2" ] && write_boot_snapshot "$LD2"
+) >/dev/null 2>&1 &
+
+# ---------------------------------------------------------------------------
+# STAGE 1.5: Bridge t ~ 8s..12s while logd ubus socket starts -> incremental dmesg flush!
+# ---------------------------------------------------------------------------
+t=0
+while [ "$t" -lt 20 ]; do
+    logread -l 1 >/dev/null 2>&1 && break
+    LOGDIR=$(get_logdir)
+    if [ -n "$LOGDIR" ]; then
+        dmesg > /tmp/d2421_dmesg_cur.tmp 2>&1
+        CUR_LINES=$(wc -l < /tmp/d2421_dmesg_cur.tmp 2>/dev/null || echo 0)
+        if [ "$CUR_LINES" -gt "$LAST_DMESG_LINES" ]; then
+            tail -n +$((LAST_DMESG_LINES + 1)) /tmp/d2421_dmesg_cur.tmp >> "$LOGDIR/d2421_system.log" 2>/dev/null
+            LAST_DMESG_LINES=$CUR_LINES
+            trim_file "$LOGDIR/d2421_system.log"
+            sync
+        fi
+        rm -f /tmp/d2421_dmesg_cur.tmp
+    fi
+    sleep 1
+    t=$((t + 1))
+done
+
+LOGDIR=$(get_logdir)
+if [ -n "$LOGDIR" ]; then
+    echo "--- END EARLY DMESG / BEGIN LIVE SYSLOG+KERNEL STREAM (uptime=$(cat /proc/uptime)) ---" >> "$LOGDIR/d2421_system.log" 2>/dev/null
+    sync
+fi
+
+# ---------------------------------------------------------------------------
+# STAGE 3: Continuous live logread -f + rescue.log + hostapd -dd flush loop
+# ---------------------------------------------------------------------------
+: > "$BUF_FILE"
+logread >> "$BUF_FILE" 2>/dev/null
+logread -f >> "$BUF_FILE" 2>/dev/null &
+FEEDER_PID=$!
+
+LAST_POS=0
+LAST_RESCUE_POS=0
+LAST_HOSTAPD_W1=0
+LAST_HOSTAPD_W0=0
+
+flush_once() {
+    local ld
+    ld=$(get_logdir) || return 0
+    local sysf="$ld/d2421_system.log"
+    local changed=0
+
+    # Flush new bytes from logread stream buffer
+    local cur_sz
+    cur_sz=$(wc -c < "$BUF_FILE" 2>/dev/null || echo 0)
+    if [ "$cur_sz" -gt "$LAST_POS" ]; then
+        tail -c +$((LAST_POS + 1)) "$BUF_FILE" >> "$sysf" 2>/dev/null
+        LAST_POS=$cur_sz
+        changed=1
+    fi
+    # Cap RAM stream buffer at 4 MiB
+    if [ "$cur_sz" -gt 4194304 ]; then
+        kill "$FEEDER_PID" 2>/dev/null
+        wait "$FEEDER_PID" 2>/dev/null
+        : > "$BUF_FILE"
+        LAST_POS=0
+        logread -f >> "$BUF_FILE" 2>/dev/null &
+        FEEDER_PID=$!
+    fi
+
+    # Flush incremental /tmp/rescue.log
+    if [ -f /tmp/rescue.log ]; then
+        local rsz
+        rsz=$(wc -c < /tmp/rescue.log 2>/dev/null || echo 0)
+        if [ "$rsz" -lt "$LAST_RESCUE_POS" ]; then LAST_RESCUE_POS=0; fi
+        if [ "$rsz" -gt "$LAST_RESCUE_POS" ]; then
+            tail -c +$((LAST_RESCUE_POS + 1)) /tmp/rescue.log >> "$ld/d2421_rescue.log" 2>/dev/null
+            LAST_RESCUE_POS=$rsz
+            trim_file "$ld/d2421_rescue.log"
+            changed=1
+        fi
+    fi
+
+    # Mirror live hostapd -dd logs (wlan1 / wlan0) incrementally & cap /tmp RAM copy
+    if [ -f /tmp/hostapd_wlan1.log ]; then
+        local hsz
+        hsz=$(wc -c < /tmp/hostapd_wlan1.log 2>/dev/null || echo 0)
+        if [ "$hsz" -lt "$LAST_HOSTAPD_W1" ]; then LAST_HOSTAPD_W1=0; fi
+        if [ "$hsz" -gt "$LAST_HOSTAPD_W1" ]; then
+            tail -c +$((LAST_HOSTAPD_W1 + 1)) /tmp/hostapd_wlan1.log >> "$ld/d2421_hostapd.log" 2>/dev/null
+            LAST_HOSTAPD_W1=$hsz
+            trim_file "$ld/d2421_hostapd.log"
+            changed=1
+        fi
+        if [ "$hsz" -gt 4194304 ]; then
+            : > /tmp/hostapd_wlan1.log
+            LAST_HOSTAPD_W1=0
+        fi
+    fi
+    if [ -f /tmp/hostapd_wlan0.log ]; then
+        local hsz0
+        hsz0=$(wc -c < /tmp/hostapd_wlan0.log 2>/dev/null || echo 0)
+        if [ "$hsz0" -lt "$LAST_HOSTAPD_W0" ]; then LAST_HOSTAPD_W0=0; fi
+        if [ "$hsz0" -gt "$LAST_HOSTAPD_W0" ]; then
+            tail -c +$((LAST_HOSTAPD_W0 + 1)) /tmp/hostapd_wlan0.log >> "$ld/d2421_hostapd.log" 2>/dev/null
+            LAST_HOSTAPD_W0=$hsz0
+            trim_file "$ld/d2421_hostapd.log"
+            changed=1
+        fi
+        if [ "$hsz0" -gt 4194304 ]; then
+            : > /tmp/hostapd_wlan0.log
+            LAST_HOSTAPD_W0=0
+        fi
+    fi
+
+    if [ "$changed" -eq 1 ]; then
+        trim_file "$sysf"
+        sync
+    fi
+}
+
+while true; do
+    RELOAD=0
+    MODE=$(d2421_log_ctl get)
+    flush_once
+
+    if [ "$MODE" = "realtime" ]; then
+        # Immediate write: watch all currently active log sources via inotifywait (max 1s timeout)
+        WATCH="$BUF_FILE"
+        [ -f /tmp/rescue.log ] && WATCH="$WATCH /tmp/rescue.log"
+        [ -f /tmp/hostapd_wlan1.log ] && WATCH="$WATCH /tmp/hostapd_wlan1.log"
+        [ -f /tmp/hostapd_wlan0.log ] && WATCH="$WATCH /tmp/hostapd_wlan0.log"
+        inotifywait -q -t 1 -e modify $WATCH >/dev/null 2>&1 || sleep 1
+        # Tiny 100ms coalesce guard to avoid 100% CPU spin during massive bursts while keeping realtime flush
+        usleep 100000 2>/dev/null
+    else
+        # Periodic gear: 60s / 30s / 10s / 5s (interruptible immediately by USR1)
+        sec=0
+        while [ "$sec" -lt "$MODE" ] && [ "$RELOAD" -eq 0 ]; do
+            sleep 1
+            sec=$((sec + 1))
+        done
+    fi
+done
