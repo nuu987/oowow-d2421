@@ -8,7 +8,10 @@
 
 ## 安全警告
 
-- Nebular Capsule II 启用了 Amlogic 安全启动（所谓的**高安版**），且无解锁 Bootloader 渠道与方法，含有 AVB 校验 6 个主要分区，因此本移植仅聚焦备份（此为谷歌方面的强制设备认证才能正常使用 Netflix/Disney/Amazon 等应用）
+- Nebular Capsule II 启用了 AVB 启动校验 6 个主要分区且无解锁 Bootloader 的渠道与方法，因此本移植仅聚焦备份（此为谷歌方面的强制设备认证才能正常使用 Netflix/Disney/Amazon 等应用）  
+
+  > 注意：这并不意味着你不能刷写分区  
+
 - 本移植版已对所有 VIM1 专属功能及高危擦除/刷写菜单（含 3 项 eMMC 擦除、U-Boot 更新、SPI/KBI/MCU 刷写等）实施了**菜单精简 + 底层脚本拦截**，仅保留本地 eMMC 备份与本地备份还原，**但未测试还原功能。**
 
 ## 主要特性与功能

@@ -11,7 +11,9 @@ Contributions from CoreELEC, Armbian, and other third-party community maintainer
 
 ## Warning
 
-- Nebula Capsule II has **Amlogic Secure Boot** enabled with **AVB verified boot** and there is no way to unlock the bootloader. Because of that, currently, this port of khadas oowow is mainly for backup emmc. **(PR or contact  appreciated for installing a custom ROM or stock mod, you could ask for help from CoreELEC/Armbian etc.)**
+- Nebula Capsule II has **AVB verified boot** enabled and there is no way to unlock the bootloader. Because of that, currently, this port of khadas oowow is mainly for backup emmc. **(PR or contact  appreciated for installing a custom ROM or stock mod, you could ask for help from CoreELEC/Armbian etc.)**  
+  > Note: This **DOES NOT** mean that you can't flash or write partition.
+
 - All VIM1 only stuff and brick/erase/flash menus (including eMMC wipe options, U-Boot updates, SPI/KBI/MCU flashing) have been **removed from the menus AND blocked at the system level**. Only eMMC dumping and local backup restoring are available — **note that restore emmc backup hasn't been tested.**
 
 ## Enabled Features
